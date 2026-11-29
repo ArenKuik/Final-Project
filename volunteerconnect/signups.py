@@ -7,6 +7,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 
 from . import attendance_rules
 from . import signup_rules as rules
+from . import swaps
 from .db import query, transaction
 from .decorators import role_required
 from .forms import ActionForm
@@ -130,6 +131,7 @@ def cancel(signup_id):
     try:
         with transaction() as cur:
             result = rules.cancel_signup(cur, signup_id)
+            swaps.mark_stale_for_signup(cur, signup_id)
     except rules.SignupRefused as refused:
         flash(str(refused), "error")
         return render_my_signups(status=400)
@@ -210,6 +212,7 @@ def mark_attendance(signup_id):
     try:
         with transaction() as cur:
             attendance_rules.mark(cur, signup_id, outcome)
+            swaps.mark_stale_for_signup(cur, signup_id)
     except attendance_rules.AttendanceRefused as refused:
         flash(str(refused), "error")
         return render_shift_detail(found["shift_id"], status=400)
@@ -225,6 +228,7 @@ def complete_shift(shift_id):
     try:
         with transaction() as cur:
             attendance_rules.close_shift(cur, shift_id)
+            swaps.mark_stale_for_shift(cur, shift_id)
     except attendance_rules.AttendanceRefused as refused:
         flash(str(refused), "error")
         return render_shift_detail(shift_id, status=400)
@@ -259,6 +263,7 @@ def remove(signup_id):
     try:
         with transaction() as cur:
             result = rules.cancel_signup(cur, signup_id, by_coordinator=True)
+            swaps.mark_stale_for_signup(cur, signup_id)
     except rules.SignupRefused as refused:
         flash(str(refused), "error")
     else:

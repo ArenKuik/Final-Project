@@ -15,6 +15,7 @@
         <a class="button button-outline" href="{{ url_for('volunteers.list_volunteers') }}">Volunteers</a>
         <a class="button button-outline" href="{{ url_for('help_requests.list_requests') }}">Help requests</a>
         <a class="button button-outline" href="{{ url_for('reports.index') }}">Reports</a>
+        <a class="button button-outline" href="{{ url_for('swaps.coordinator_queue') }}">Swap requests</a>
       </div>
     {% elif current_user.role == "teacher" %}
       <div class="dashboard-actions">
@@ -26,6 +27,7 @@
       <div class="dashboard-actions">
         <a class="button button-primary" href="{{ url_for('signups.list_shifts') }}">Find shifts</a>
         <a class="button button-outline" href="{{ url_for('signups.my_signups') }}">My sign-ups</a>
+        <a class="button button-outline" href="{{ url_for('swaps.index') }}">Swap requests</a>
         <a class="button button-outline" href="{{ url_for('reports.my_hours') }}">My hours</a>
       </div>
     {% else %}

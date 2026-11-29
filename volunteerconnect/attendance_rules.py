@@ -59,6 +59,8 @@ def mark(cur, signup_id, outcome):
     shift = lock_shift(cur, row["shift_id"])
     cur.execute("SELECT * FROM signups WHERE id = %s FOR UPDATE", (signup_id,))
     signup = cur.fetchone()
+    if signup["shift_id"] != shift["id"]:
+        raise AttendanceRefused("This assignment changed while the request was processing. Please reload.")
 
     problem = check_can_mark(cur, shift)
     if problem:

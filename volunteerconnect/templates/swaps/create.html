@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "_field.html" import field_row %}
+{% block title %}Request a swap | VolunteerConnect{% endblock %}
+{% block content %}
+<section class="section-space">
+  <div class="form-card form-card-wide">
+    <p class="form-switch-left"><a href="{{ url_for('signups.my_signups') }}">← My sign-ups</a></p>
+    <h1>Request a swap</h1>
+    <p class="form-intro">Choose another volunteer's confirmed future assignment. They must consent before the coordinator reviews it.</p>
+    <dl class="detail-list">
+      <dt>Your assignment</dt><dd>{{ source.school_name }} — {{ source.activity or "Shift" }}</dd>
+      <dt>When</dt><dd>{{ source.start_local.strftime("%a %b %d, %Y %H:%M") }}–{{ source.end_local.strftime("%H:%M") }}</dd>
+    </dl>
+    {% if options %}
+      <form method="post" novalidate>
+        {{ form.hidden_tag() }}
+        {{ field_row(form.target_signup_id) }}
+        <button class="button button-primary form-submit" type="submit">Send swap request</button>
+      </form>
+    {% else %}
+      <p class="swap-empty">There are no other confirmed future assignments available for a swap.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

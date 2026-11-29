@@ -114,7 +114,7 @@ Phase 1 is the minimum that meets the assignment; build it first and deploy it b
 - [ ] No-show strikes and temporary sign-up block
 - [ ] Clearance expiry warnings
 - [ ] Reports: fill rate per school, understaffed schools
-- [ ] Swap requests with coordinator approval (stretch goal)
+- [ ] Swap requests with coordinator approval (partially implemented; shared eligibility integration and runtime validation pending)
 
 ## Business rules
 
@@ -125,7 +125,8 @@ These are the back-end checks that make this more than storing records. Each run
 3. **Overlap.** A volunteer cannot hold two sign-ups whose times overlap.
 4. **Travel buffer (Phase 2).** Back-to-back shifts at different schools need a gap of at least N minutes (configurable, e.g. 30).
 5. **Waitlist promotion.** When a confirmed volunteer cancels, waitlisted volunteers are considered in the order they joined (`created_at`), and the first one who still passes rules 1 and 3 (plus rule 4 once the travel buffer exists) and whose sign-ups are not blocked (rule 8) is promoted automatically. A skipped volunteer stays on the waitlist in the same position. If no one is eligible, the spot stays open.
-6. **Swap validation (Phase 2).** A swap is approved only if both volunteers pass rules 1, 3 and 4 for their new shifts.
+6. **Swap validation (Phase 2).** A swap is approved only if both volunteers
+   pass rules 1, 3 and 4 and are not blocked by rule 8 for their new shifts.
 7. **Cancellation window.** Cancelling within 24 hours of the start counts as a late cancel.
 8. **No-show strikes (Phase 2).** Three no-shows or late cancels in 60 days block new sign-ups for 14 days.
 9. **Hours.** Only shifts marked present count; hours = shift end minus start.
@@ -141,20 +142,39 @@ The numbers in rules 4, 7 and 8 are placeholders to confirm with the coordinator
 
 ## Data model
 
-Eight tables in PostgreSQL. Records link by id, never by name, so renaming a user or school changes nothing else.
+Ten tables in PostgreSQL. Records link by id, never by name, so renaming a user or school changes nothing else.
 
 | Table | Key columns | Notes |
 | --- | --- | --- |
-| users | id, email, password_hash, role, school_id, status, blocked_until | role = coordinator / teacher / volunteer; school_id only for teachers; status = pending / active |
+| users | id, email, display_name, password_hash, role, school_id, status, blocked_until | role = coordinator / teacher / volunteer; school_id only for teachers; status = pending / active |
 | schools | id, name, address, invite_code, required_clearances | invite_code is random and can be regenerated; required_clearances is a `text[]` |
 | clearances | id, volunteer_id, type, verified_by, verified_at, expires_on | type = TB test / background check; one row per type per volunteer |
 | help_requests | id, school_id, teacher_id, activity, room, date, start_time, end_time, volunteers_needed, status, coordinator_note | status = submitted / changes_requested / approved / rejected; coordinator_note explains requested changes |
 | shifts | id, request_id, school_id, start_at, end_at, capacity, status | start_at and end_at are `timestamptz`; status = open / full / cancelled / completed |
 | signups | id, shift_id, volunteer_id, status, created_at | status = confirmed / waitlisted / cancelled / present / no_show; unique (shift_id, volunteer_id) |
-| swap_requests | id, from_signup_id, to_shift_id, status, decided_by | Phase 2 |
+| swap_requests | id, from_signup_id, to_signup_id, from_shift_id, to_shift_id, status, decided_by | Phase 2; partially implemented, with snapshots and recipient consent |
+| swap_request_assignments | signup_id, request_id | Active reservation preventing competing swaps |
 | strikes | id, volunteer_id, signup_id, reason, created_at | Phase 2; reason = no_show / late_cancel |
+| login_attempts | id, email, attempted_at | Failed-login rate limiting |
 
 Hours are computed from signups marked present, not stored separately, so they can never disagree with attendance.
+
+**Swap requests (Phase 2).** A volunteer may request an exchange only from
+their own confirmed future signup and must bind a second volunteer's exact
+confirmed signup at request time. The recipient may accept, decline, or withdraw
+consent before coordinator approval; the requester may withdraw while a request
+is pending. Only the coordinator may approve or reject an accepted request, and
+rejection requires a reason. Approval revalidates both signups and assignments
+inside one transaction. An exchange updates the two existing confirmed signup
+rows; it does not change capacity, waitlist order, attendance, hours, or strike
+history. Stale requests are closed and release their active assignment
+reservations. Volunteer views show display names and shift details, never other
+volunteers' email addresses or sensitive records. Swaps involving signup rows
+with historical strike references are not allowed, preserving each strike's
+original signup association. Until the shared travel-buffer and signup-block
+validators are available on a branch, coordinator approval remains pending and
+does not exchange assignments or release reservations; it reports that
+eligibility validation is unavailable.
 
 Tables are created with `CREATE TABLE IF NOT EXISTS` and are never dropped; schema changes use `ALTER TABLE`, so redeploys never erase data.
 
@@ -211,6 +231,10 @@ Each test uses separate accounts in separate browser windows (one normal, one pr
 | Waitlist | Confirmed volunteer cancels; first waitlisted volunteer now has an overlapping sign-up | That volunteer is skipped; the next eligible one is promoted |
 | Waitlist | Several volunteers join the waitlist, then confirmed volunteers cancel one at a time | Volunteers are promoted in the order they joined |
 | Waitlist | Volunteer cancels, then signs up again for the same shift | Goes to the back of the waitlist, or confirmed if there is space |
+| Swap | Recipient declines, withdraws consent, or requester withdraws | Request closes and releases both assignment reservations |
+| Swap | Two active requests compete for the same assignment in either role | Only one request reserves the assignment |
+| Swap | Assignment is cancelled, changed, or started before a decision | Request becomes stale; no assignment is exchanged |
+| Swap | Required shared eligibility validation is unavailable | Approval fails closed; no assignment is exchanged |
 
 Record each result in the README's test section.
 
