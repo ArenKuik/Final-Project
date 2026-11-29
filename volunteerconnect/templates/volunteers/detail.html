@@ -14,9 +14,14 @@
         <thead><tr><th>Type</th><th>Expires</th><th>Verified</th><th></th></tr></thead>
         <tbody>
           {% for c in clearances %}
-            <tr class="{{ 'expired' if c.expired }}">
+            <tr class="clearance-{{ c.expiry_status }}">
               <td>{{ labels.get(c.type, c.type) }}</td>
-              <td>{{ c.expires_on.isoformat() }}{% if c.expired %} (expired){% endif %}</td>
+              <td>
+                {{ c.expires_on.isoformat() }}
+                <span class="clearance-state">{{ c.expiry_label }}</span>
+                <div>{{ c.expiry_message }}</div>
+                {% if c.expiry_guidance %}<div>{{ c.expiry_guidance }}</div>{% endif %}
+              </td>
               <td>{{ c.verified_at.strftime("%Y-%m-%d") }}</td>
               <td>
                 <form class="inline-form" method="post"

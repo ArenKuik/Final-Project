@@ -116,6 +116,13 @@ Phase 1 is the minimum that meets the assignment; build it first and deploy it b
 - [ ] Reports: fill rate per school, understaffed schools
 - [ ] Swap requests with coordinator approval (stretch goal)
 
+**Clearance expiry warnings.** Show warnings in the app on a volunteer's own
+dashboard and on coordinator volunteer list/detail pages. Use the Los Angeles
+date: more than 30 days remaining is valid, 8–30 days is expiring soon, 1–7
+days is urgent, zero days expires today, and negative days is expired. A
+clearance remains valid on its expiration date. These warnings are informational
+and do not change signup eligibility; no email or SMS notification is sent.
+
 ## Business rules
 
 These are the back-end checks that make this more than storing records. Each runs inside a database transaction so two simultaneous requests cannot both succeed.

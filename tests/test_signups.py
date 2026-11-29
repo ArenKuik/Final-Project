@@ -9,6 +9,7 @@ import pytest
 from tests.helpers import (assert_forbidden_everywhere, coordinator_id, counts, future, login_as,
                            make_clearance, make_school, make_shift, make_signup, make_user, one,
                            run_sql)
+from volunteerconnect.db import today_la
 
 pytestmark = pytest.mark.usefixtures("cleanup_test_data")
 
@@ -71,6 +72,28 @@ def test_cleared_volunteer_sees_shift_with_spots_left(client, school):
     assert page.status_code == 200
     assert f"/shifts/{shift['id']}/signup".encode() in page.data
     assert b"3 of 3 left" in page.data
+
+
+def test_clearance_expiry_warning_does_not_change_signup_eligibility(app, client, school):
+    with app.app_context():
+        today = today_la()
+    volunteer = cleared_volunteer(expires_on=today + timedelta(days=1))
+    shift = one(
+        """INSERT INTO shifts (school_id, start_at, end_at, capacity, status)
+           VALUES (
+               %s,
+               ((%s::date + 1) + time '09:00') AT TIME ZONE 'America/Los_Angeles',
+               ((%s::date + 1) + time '10:00') AT TIME ZONE 'America/Los_Angeles',
+               1, 'open'
+           )
+           RETURNING *""",
+        (school["id"], today, today),
+    )
+
+    response = sign_up(client, volunteer, shift)
+
+    assert response.status_code == 302
+    assert status_of(volunteer, shift) == "confirmed"
 
 
 def test_uncleared_volunteer_does_not_see_shift(client, school):
