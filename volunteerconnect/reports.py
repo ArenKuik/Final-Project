@@ -9,12 +9,16 @@ so they always match attendance. Optional school filters use
 "(%(school)s::bigint IS NULL OR ... = %(school)s)": passing None means
 "all schools", so each query is one fixed SQL string.
 """
-from flask import Blueprint, abort, g, render_template
+from datetime import date, timedelta
+
+from flask import Blueprint, abort, g, render_template, request
 
 from .db import query
 from .decorators import role_required
 
 bp = Blueprint("reports", __name__)
+
+MAX_STAFFING_REPORT_DAYS = 366
 
 
 # ---------- queries ----------
@@ -102,6 +106,106 @@ def volunteer_had_shift_at(volunteer_id, school_id):
     ) is not None
 
 
+def parse_staffing_dates(start_value, end_value, today):
+    """Return an inclusive date range, defaulting to the next 30 LA dates."""
+    if start_value is None and end_value is None:
+        return today, today + timedelta(days=29)
+    if not start_value or not end_value:
+        raise ValueError("Enter both a start date and an end date.")
+
+    try:
+        start_date = date.fromisoformat(start_value)
+        end_date = date.fromisoformat(end_value)
+    except ValueError as error:
+        raise ValueError("Enter valid start and end dates.") from error
+
+    if start_date.isoformat() != start_value or end_date.isoformat() != end_value:
+        raise ValueError("Enter valid start and end dates.")
+    if end_date < start_date:
+        raise ValueError("The end date must be on or after the start date.")
+    if (end_date - start_date).days >= MAX_STAFFING_REPORT_DAYS:
+        raise ValueError(
+            f"Choose a date range of no more than {MAX_STAFFING_REPORT_DAYS} days."
+        )
+    return start_date, end_date
+
+
+def staffing_clock():
+    """Capture the database instant and its Los Angeles date together."""
+    return query(
+        """SELECT now() AS as_of,
+                  (now() AT TIME ZONE 'America/Los_Angeles')::date AS today""",
+        one=True,
+    )
+
+
+def staffing_by_school(start_date, end_date, school_id=None, as_of=None):
+    """Aggregate prospective staffing once per shift, then once per school."""
+    if as_of is None:
+        as_of = staffing_clock()["as_of"]
+    rows = query(
+        """WITH shift_staffing AS (
+               SELECT sh.id, sh.school_id, sh.capacity,
+                      count(su.id) FILTER (WHERE su.status = 'confirmed') AS confirmed_positions
+               FROM shifts sh
+               LEFT JOIN signups su ON su.shift_id = sh.id
+               WHERE sh.status IN ('open', 'full')
+                 AND sh.start_at > %(as_of)s
+                 AND sh.start_at >= (%(start)s::date::timestamp
+                                     AT TIME ZONE 'America/Los_Angeles')
+                 AND sh.start_at < ((%(end)s::date + 1)::timestamp
+                                    AT TIME ZONE 'America/Los_Angeles')
+               GROUP BY sh.id, sh.school_id, sh.capacity
+           ),
+           school_staffing AS (
+               SELECT school_id,
+                      sum(capacity) AS required_positions,
+                      sum(confirmed_positions) AS confirmed_positions,
+                      count(*) AS scheduled_shifts,
+                      count(*) FILTER (
+                          WHERE confirmed_positions < capacity
+                      ) AS understaffed_shifts
+               FROM shift_staffing
+               GROUP BY school_id
+           )
+           SELECT s.id, s.name,
+                  COALESCE(ss.required_positions, 0) AS required_positions,
+                  COALESCE(ss.confirmed_positions, 0) AS confirmed_positions,
+                  COALESCE(ss.scheduled_shifts, 0) AS scheduled_shifts,
+                  COALESCE(ss.understaffed_shifts, 0) AS understaffed_shifts
+           FROM schools s
+           LEFT JOIN school_staffing ss ON ss.school_id = s.id
+           WHERE (%(school)s::bigint IS NULL OR s.id = %(school)s)
+           ORDER BY s.name""",
+        {"start": start_date, "end": end_date, "school": school_id, "as_of": as_of},
+    )
+
+    schools = []
+    for row in rows:
+        school = dict(row)
+        school["unfilled_positions"] = max(
+            school["required_positions"] - school["confirmed_positions"], 0
+        )
+        school["fill_rate"] = (
+            round(school["confirmed_positions"] / school["required_positions"] * 100, 1)
+            if school["required_positions"] else None
+        )
+        school["understaffed"] = school["understaffed_shifts"] > 0
+        schools.append(school)
+
+    totals = {
+        "required_positions": sum(s["required_positions"] for s in schools),
+        "confirmed_positions": sum(s["confirmed_positions"] for s in schools),
+        "unfilled_positions": sum(s["unfilled_positions"] for s in schools),
+        "understaffed_schools": sum(s["understaffed"] for s in schools),
+    }
+    totals["fill_rate"] = (
+        round(totals["confirmed_positions"] / totals["required_positions"] * 100, 1)
+        if totals["required_positions"] else None
+    )
+    return schools, totals
+
+
 # ---------- pages ----------
 
 @bp.route("/my-hours")
@@ -141,3 +245,40 @@ def index():
                            schools=hours_by_school(school_id),
                            volunteers=hours_by_volunteer(school_id),
                            total=total_hours(school_id=school_id))
+
+
+@bp.route("/reports/staffing")
+@role_required("coordinator", "teacher")
+def staffing():
+    clock = staffing_clock()
+    try:
+        start_date, end_date = parse_staffing_dates(
+            request.args.get("start_date"),
+            request.args.get("end_date"),
+            clock["today"],
+        )
+    except ValueError as error:
+        return render_template(
+            "reports/staffing.html",
+            error=str(error),
+            start_value=request.args.get("start_date", ""),
+            end_value=request.args.get("end_date", ""),
+            valid_range=False,
+        ), 400
+
+    school_id = g.user["school_id"] if g.user["role"] == "teacher" else None
+    schools, totals = staffing_by_school(
+        start_date, end_date, school_id, as_of=clock["as_of"]
+    )
+    understaffed_schools = [school for school in schools if school["understaffed"]]
+    return render_template(
+        "reports/staffing.html",
+        start_date=start_date,
+        end_date=end_date,
+        start_value=start_date.isoformat(),
+        end_value=end_date.isoformat(),
+        schools=schools,
+        totals=totals,
+        understaffed_schools=understaffed_schools,
+        valid_range=True,
+    )

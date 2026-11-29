@@ -116,6 +116,18 @@ Phase 1 is the minimum that meets the assignment; build it first and deploy it b
 - [ ] Reports: fill rate per school, understaffed schools
 - [ ] Swap requests with coordinator approval (stretch goal)
 
+**Staffing reports.** The staffing report defaults to the next 30 Los Angeles
+calendar days, including today, and supports a custom inclusive start and end
+date of at most 366 inclusive calendar days. It includes upcoming open and full
+shifts that have not started, and excludes cancelled, completed, and already-started
+shifts. Only confirmed sign-ups count as filled positions; waitlisted, cancelled, present, and no-show
+sign-ups do not count. Fill rate is confirmed positions divided by required
+capacity, calculated from totals for the overall rate. A school is
+understaffed when any included shift has unfilled capacity. Schools without
+included shifts show "No scheduled shifts" and an N/A fill rate. Coordinators
+see all schools, teachers see only their own school, and volunteers cannot
+access staffing reports.
+
 ## Business rules
 
 These are the back-end checks that make this more than storing records. Each runs inside a database transaction so two simultaneous requests cannot both succeed.
