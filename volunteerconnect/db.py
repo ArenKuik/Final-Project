@@ -5,6 +5,8 @@ by putting values into the string yourself.
 """
 import logging
 import os
+import random
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,11 +23,16 @@ SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema.sql"
 # gunicorn workers or Cloud Run instances start at once, they run the
 # schema and seed one at a time instead of racing each other.
 STARTUP_LOCK_ID = 727001
+TRANSACTION_RETRY_ATTEMPTS = 3
 
 # Werkzeug's default (scrypt) is missing from macOS's built-in Python, so we
 # name a method that works everywhere. Use this same constant when checking
 # passwords is added in the accounts feature.
 PASSWORD_HASH_METHOD = "pbkdf2:sha256"
+
+
+class TransactionRetriesExhausted(Exception):
+    """A concurrency-conflicted transaction could not be retried successfully."""
 
 
 def get_conn(database_url=None):
@@ -80,6 +87,23 @@ def transaction(database_url=None):
         with conn.transaction():
             with conn.cursor() as cur:
                 yield cur
+
+
+def run_transaction_with_retry(action):
+    """Run an action in a fresh transaction, retrying concurrency conflicts.
+
+    The transaction context rolls back each failed attempt before the next
+    one starts, so no partial cancellation or promotion can be committed.
+    """
+    for attempt in range(TRANSACTION_RETRY_ATTEMPTS):
+        try:
+            with transaction() as cur:
+                result = action(cur)
+            return result
+        except (psycopg.errors.DeadlockDetected, psycopg.errors.SerializationFailure) as error:
+            if attempt == TRANSACTION_RETRY_ATTEMPTS - 1:
+                raise TransactionRetriesExhausted from error
+            time.sleep(random.uniform(0.01, 0.05))
 
 
 def query(sql, params=(), one=False):

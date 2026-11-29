@@ -10,17 +10,21 @@ Locking, so that two requests at the same moment can't both succeed:
     so they run one at a time per shift.
   - Then the volunteer's user row is locked. That stops one volunteer
     signing up for two overlapping shifts at once from two browser tabs.
-  - Always shift first, then volunteer, so two transactions can never wait
-    on each other in a circle (deadlock).
+  - Always shift first, then volunteer. Promotions across different shifts
+    can still deadlock on volunteer locks, so cancellation routes retry the
+    whole transaction if PostgreSQL detects one.
 
-Phase 2 adds rule 4 (travel buffer) and rule 8 (strike block) as more
-checks inside eligibility_errors().
+Phase 2 eligibility checks, including the strike block, live in
+eligibility_errors().
 """
 from werkzeug.exceptions import NotFound
 
 from .volunteer_status import volunteer_statuses
 
 LATE_CANCEL_HOURS = 24          # rule 7 (placeholder to confirm with the coordinator)
+STRIKE_THRESHOLD = 3            # rule 8 (placeholder to confirm with the coordinator)
+STRIKE_LOOKBACK_DAYS = 60       # rule 8 (placeholder to confirm with the coordinator)
+SIGNUP_BLOCK_DAYS = 14          # rule 8 (placeholder to confirm with the coordinator)
 ACTIVE_SIGNUP = ("confirmed", "waitlisted")
 # Statuses that take up one of the shift's spots.
 TAKES_A_SPOT = ("confirmed", "present", "no_show")
@@ -125,6 +129,81 @@ def check_overlap(cur, volunteer_id, shift):
     return None
 
 
+def check_signup_block(cur, volunteer_id):
+    """Rule 8: reject new sign-ups while a volunteer's temporary block is active."""
+    cur.execute(
+        """SELECT blocked_until > now() AS blocked,
+                  to_char(blocked_until AT TIME ZONE 'America/Los_Angeles',
+                          'Mon DD at HH12:MI AM') AS expires_at
+           FROM users
+           WHERE id = %s""",
+        (volunteer_id,),
+    )
+    row = cur.fetchone()
+    if row and row["blocked"]:
+        return (f"New sign-ups are temporarily blocked until {row['expires_at']} "
+                "Pacific Time because of recent no-shows or late cancellations.")
+    return None
+
+
+def apply_strike_block(cur, volunteer_id):
+    """Start a block at the strike threshold; caller holds the volunteer lock."""
+    cur.execute(
+        """SELECT count(*) AS n
+           FROM strikes
+           WHERE volunteer_id = %s
+             AND created_at >= now() - make_interval(days => %s)
+             AND created_at <= now()""",
+        (volunteer_id, STRIKE_LOOKBACK_DAYS),
+    )
+    if cur.fetchone()["n"] < STRIKE_THRESHOLD:
+        return
+
+    # Do not extend an existing block; an expired block can be applied again
+    # when a later qualifying strike still meets the threshold.
+    cur.execute(
+        """UPDATE users
+           SET blocked_until = now() + make_interval(days => %s)
+           WHERE id = %s AND (blocked_until IS NULL OR blocked_until <= now())""",
+        (SIGNUP_BLOCK_DAYS, volunteer_id),
+    )
+
+
+def reverse_block_if_below_threshold(cur, volunteer_id):
+    """Undo a block only if a correction invalidates its original threshold.
+
+    The fixed block duration lets us recover its start from blocked_until.
+    Counting at that original timestamp avoids clearing a block just because
+    its qualifying strikes later aged out of the rolling window.
+    """
+    cur.execute(
+        """SELECT blocked_until > now() AS active,
+                  blocked_until - make_interval(days => %s) AS block_started_at
+           FROM users
+           WHERE id = %s""",
+        (SIGNUP_BLOCK_DAYS, volunteer_id),
+    )
+    block = cur.fetchone()
+    if not block or not block["active"]:
+        return
+
+    cur.execute(
+        """SELECT count(*) AS n
+           FROM strikes
+           WHERE volunteer_id = %s
+             AND created_at >= %s - make_interval(days => %s)
+             AND created_at <= %s""",
+        (volunteer_id, block["block_started_at"], STRIKE_LOOKBACK_DAYS,
+         block["block_started_at"]),
+    )
+    if cur.fetchone()["n"] < STRIKE_THRESHOLD:
+        cur.execute(
+            """UPDATE users SET blocked_until = NULL
+               WHERE id = %s AND blocked_until > now()""",
+            (volunteer_id,),
+        )
+
+
 def eligibility_errors(cur, volunteer, shift):
     """All the checks a volunteer must pass to hold a place on this shift.
     Used for both signing up and waitlist promotion."""
@@ -132,6 +211,7 @@ def eligibility_errors(cur, volunteer, shift):
         check_shift_open(shift),
         check_clearance(cur, volunteer, shift),
         check_overlap(cur, volunteer["id"], shift),
+        check_signup_block(cur, volunteer["id"]),
     ]
     return [e for e in errors if e]
 
@@ -216,11 +296,12 @@ def cancel_signup(cur, signup_id, by_coordinator=False):
 
     Returns {"late": bool, "promoted": email or None}.
     The caller checks that a volunteer only cancels their own sign-up."""
-    cur.execute("SELECT shift_id FROM signups WHERE id = %s", (signup_id,))
+    cur.execute("SELECT shift_id, volunteer_id FROM signups WHERE id = %s", (signup_id,))
     row = cur.fetchone()
     if row is None:
         raise NotFound()
     shift = lock_shift(cur, row["shift_id"])
+    lock_volunteer(cur, row["volunteer_id"])
     cur.execute("SELECT * FROM signups WHERE id = %s FOR UPDATE", (signup_id,))
     signup = cur.fetchone()
 
@@ -238,9 +319,12 @@ def cancel_signup(cur, signup_id, by_coordinator=False):
             and shift["starts_soon"] and not shift["started"])
     if late:
         cur.execute(
-            "INSERT INTO strikes (volunteer_id, signup_id, reason) VALUES (%s, %s, 'late_cancel')",
+            "INSERT INTO strikes (volunteer_id, signup_id, reason) "
+            "VALUES (%s, %s, 'late_cancel') RETURNING id",
             (signup["volunteer_id"], signup_id),
         )
+        if cur.fetchone():
+            apply_strike_block(cur, signup["volunteer_id"])
 
     promoted = None
     if signup["status"] == "confirmed":
