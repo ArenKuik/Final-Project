@@ -9,6 +9,27 @@
     {% if current_user.role == "volunteer" and current_user.status == "pending" %}
       <p class="form-intro">Your account is pending. You'll see open shifts once the coordinator records your clearances.</p>
     {% endif %}
+    {% if current_user.role == "volunteer" %}
+      <section class="clearance-panel" aria-labelledby="clearance-heading">
+        <h2 id="clearance-heading">Your clearances</h2>
+        {% if clearances %}
+          <ul class="clearance-list">
+            {% for c in clearances %}
+              <li class="clearance-item clearance-{{ c.expiry_status }}">
+                <strong>{{ clearance_labels.get(c.type, c.type) }}</strong>
+                <span>Expires {{ c.expires_on.isoformat() }}</span>
+                <span class="clearance-state">{{ c.expiry_label }}</span>
+                <span>{{ c.expiry_message }}</span>
+                <span>{{ c.relative_days }}</span>
+                {% if c.expiry_guidance %}<span>{{ c.expiry_guidance }}</span>{% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="form-intro">No clearances are recorded for your account. Contact the coordinator if you need help.</p>
+        {% endif %}
+      </section>
+    {% endif %}
     {% if current_user.role == "coordinator" %}
       <div class="dashboard-actions">
         <a class="button button-primary" href="{{ url_for('schools.list_schools') }}">Schools</a>

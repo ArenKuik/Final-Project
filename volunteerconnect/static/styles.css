@@ -1584,8 +1584,41 @@ h1 span {
   color: #8a5a00;
 }
 
-.expired {
-  color: #b42318;
+.clearance-panel {
+  margin-top: 28px;
+}
+
+.clearance-list {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.clearance-item {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border-left: 4px solid #667085;
+  border-radius: 6px;
+  background: #f5f7f9;
+}
+
+.clearance-expiring-soon {
+  border-left-color: #b54708;
+  background: #fff7ed;
+}
+
+.clearance-urgent,
+.clearance-expires-today,
+.clearance-expired {
+  border-left-color: #b42318;
+  background: #fef3f2;
+}
+
+.clearance-state {
+  width: fit-content;
+  font-weight: 700;
 }
 
 .form-card-wide {
