@@ -351,10 +351,11 @@ def test_staffing_aggregation_counts_shift_capacity_once_with_many_signups(app):
     assert totals["required_positions"] == 5
 
 
-def test_staffing_date_parser_defaults_to_30_inclusive_la_dates():
+@pytest.mark.parametrize(("start_value", "end_value"), [(None, None), ("", "")])
+def test_staffing_date_parser_defaults_to_30_inclusive_la_dates(start_value, end_value):
     today = date(2026, 11, 29)
 
-    start, end = reports.parse_staffing_dates(None, None, today)
+    start, end = reports.parse_staffing_dates(start_value, end_value, today)
 
     assert start == today
     assert end == date(2026, 12, 28)
@@ -403,6 +404,9 @@ def test_staffing_query_handles_maximum_python_date_without_overflow(app):
     [
         ("not-a-date", "2026-12-31", "valid start and end dates"),
         ("2026-12-01", "", "both a start date and an end date"),
+        ("", "2026-12-31", "both a start date and an end date"),
+        ("", None, "both a start date and an end date"),
+        (None, "", "both a start date and an end date"),
         ("2026-12-10", "2026-12-01", "on or after"),
         ("20261201", "2026-12-31", "valid start and end dates"),
     ],
@@ -419,6 +423,7 @@ def test_staffing_date_parser_rejects_invalid_or_reversed_ranges(
         ("?start_date=invalid&end_date=2026-12-31", b"Enter valid start and end dates"),
         ("?start_date=2026-12-10&end_date=2026-12-01", b"end date must be on or after"),
         ("?start_date=2026-12-01", b"Enter both a start date and an end date"),
+        ("?start_date=&end_date=2026-12-31", b"Enter both a start date and an end date"),
         ("?start_date=2026-01-01&end_date=2027-01-02", b"no more than 366 days"),
     ],
 )
@@ -445,13 +450,18 @@ def test_staffing_default_and_custom_range_are_applied(client, monkeypatch):
     login_as(client, coordinator_id())
 
     default_response = client.get("/reports/staffing")
+    blank_response = client.get("/reports/staffing?start_date=&end_date=")
     custom_response = client.get(
         f"/reports/staffing?start_date={(today + timedelta(days=30)).isoformat()}"
         f"&end_date={(today + timedelta(days=30)).isoformat()}"
     )
 
-    assert default_response.status_code == custom_response.status_code == 200
+    assert default_response.status_code == 200
+    assert blank_response.status_code == 200
+    assert custom_response.status_code == 200
     assert staffing_school_row(default_response.data, school["name"])[2] == "2"
+    assert staffing_school_row(blank_response.data, school["name"])[2] == "2"
+    assert b"Showing eligible shifts from 2026-11-29 through 2026-12-28" in blank_response.data
     assert staffing_school_row(custom_response.data, school["name"])[2] == "3"
     assert within_default["id"] != outside_default["id"]
 

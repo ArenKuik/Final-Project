@@ -108,7 +108,7 @@ def volunteer_had_shift_at(volunteer_id, school_id):
 
 def parse_staffing_dates(start_value, end_value, today):
     """Return an inclusive date range, defaulting to the next 30 LA dates."""
-    if start_value is None and end_value is None:
+    if (start_value, end_value) in ((None, None), ("", "")):
         return today, today + timedelta(days=29)
     if not start_value or not end_value:
         raise ValueError("Enter both a start date and an end date.")
