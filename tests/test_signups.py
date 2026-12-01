@@ -8,8 +8,9 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
+from psycopg.rows import dict_row
 
-from volunteerconnect import db, signups as signup_routes
+from volunteerconnect import attendance_rules, db, signups as signup_routes
 from volunteerconnect import signup_rules as rules
 from volunteerconnect.db import transaction
 from tests.helpers import (assert_forbidden_everywhere, coordinator_id, counts, future, login_as,
@@ -102,6 +103,10 @@ def blocked_until(volunteer):
     return one("SELECT blocked_until FROM users WHERE id = %s", (volunteer["id"],))["blocked_until"]
 
 
+def block_timestamps(volunteer):
+    return one("SELECT blocked_at, blocked_until FROM users WHERE id = %s", (volunteer["id"],))
+
+
 def mark_no_show(client, volunteer, shift):
     signup = make_signup(shift["id"], volunteer["id"])
     login_as(client, coordinator_id())
@@ -134,7 +139,9 @@ def test_third_qualifying_strike_triggers_fourteen_day_block(client, school):
     assert response.status_code == 302
     assert one(
         "SELECT blocked_until > now() + interval '13 days' "
-        "AND blocked_until <= now() + interval '14 days' AS blocked_for_14_days "
+        "AND blocked_until <= now() + interval '14 days' "
+        "AND blocked_at <= now() "
+        "AND blocked_until - blocked_at = interval '14 days' AS blocked_for_14_days "
         "FROM users WHERE id = %s",
         (volunteer["id"],),
     )["blocked_for_14_days"]
@@ -174,12 +181,15 @@ def test_strikes_older_than_sixty_days_do_not_count(client, school):
     ],
 )
 def test_strike_window_sixty_day_boundary_is_deterministic(
-        app, client, school, boundary_age, should_block):
+        app, client, school, monkeypatch, boundary_age, should_block):
     volunteer = cleared_volunteer()
 
     # All strike timestamps and the count use the same PostgreSQL transaction time.
     with app.app_context():
         with transaction() as cur:
+            cur.execute("SELECT now() AS block_time")
+            block_time = cur.fetchone()["block_time"]
+            monkeypatch.setattr(rules, "_block_time", lambda _cur: block_time)
             cur.execute(
                 """INSERT INTO strikes (volunteer_id, reason)
                    VALUES (%s, 'late_cancel'), (%s, 'no_show')""",
@@ -220,6 +230,24 @@ def test_active_block_rejects_new_signup(client, school):
     assert response.status_code == 400
     assert b"temporarily blocked until" in response.data
     assert signup_of(volunteer, shift) is None
+
+
+def test_signup_reports_both_travel_buffer_and_signup_block(client, school, monkeypatch):
+    monkeypatch.setitem(client.application.config, "TRAVEL_BUFFER_MINUTES", 30)
+    other_school = make_school(required=["tb_test"])
+    volunteer = cleared_volunteer()
+    existing = make_shift(school["id"], start_in=timedelta(days=5))
+    requested = place_shift_after(make_shift(other_school["id"]), existing, 15)
+    make_signup(existing["id"], volunteer["id"])
+    run_sql("UPDATE users SET blocked_until = now() + interval '2 days' WHERE id = %s",
+            (volunteer["id"],))
+
+    response = sign_up(client, volunteer, requested)
+
+    assert response.status_code == 400
+    assert b"temporarily blocked until" in response.data
+    assert b"Insufficient travel time between shifts." in response.data
+    assert signup_of(volunteer, requested) is None
 
 
 def test_expired_block_allows_new_signup(client, school):
@@ -263,8 +291,55 @@ def test_correcting_no_show_removes_strike_and_reverses_threshold_block(client, 
                        data={"outcome": "present"}).status_code == 302
 
     assert blocked_until(volunteer) is None
+    assert block_timestamps(volunteer)["blocked_at"] is None
     assert one("SELECT status FROM signups WHERE id = %s", (signup["id"],))["status"] == "present"
     assert len(strikes_for(volunteer)) == 2
+
+
+def test_block_reversal_uses_recorded_start_after_duration_changes(
+        client, school, monkeypatch):
+    volunteer = cleared_volunteer()
+    add_strike(volunteer["id"], "late_cancel", age_days=58)
+    add_strike(volunteer["id"], "late_cancel", age_days=58)
+    original_shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    original_signup, response = mark_no_show(client, volunteer, original_shift)
+    assert response.status_code == 302
+    original_block = block_timestamps(volunteer)
+    assert original_block["blocked_at"] is not None
+
+    unrelated_shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    unrelated_signup, response = mark_no_show(client, volunteer, unrelated_shift)
+    assert response.status_code == 302
+    monkeypatch.setattr(rules, "SIGNUP_BLOCK_DAYS", 7)
+    login_as(client, coordinator_id())
+    assert client.post(f"/signups/{unrelated_signup['id']}/attendance",
+                       data={"outcome": "present"}).status_code == 302
+    assert block_timestamps(volunteer) == original_block
+
+    assert client.post(f"/signups/{original_signup['id']}/attendance",
+                       data={"outcome": "present"}).status_code == 302
+    assert block_timestamps(volunteer) == {"blocked_at": None, "blocked_until": None}
+
+
+def test_legacy_block_without_start_is_retained_on_correction(client, school, caplog):
+    volunteer = cleared_volunteer()
+    shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    signup = make_signup(shift["id"], volunteer["id"], status="no_show")
+    run_sql(
+        "INSERT INTO strikes (volunteer_id, signup_id, reason) VALUES (%s, %s, 'no_show')",
+        (volunteer["id"], signup["id"]),
+    )
+    run_sql("UPDATE users SET blocked_until = now() + interval '2 days' WHERE id = %s",
+            (volunteer["id"],))
+    original_block = block_timestamps(volunteer)
+    login_as(client, coordinator_id())
+
+    assert client.post(f"/signups/{signup['id']}/attendance",
+                       data={"outcome": "present"}).status_code == 302
+
+    assert block_timestamps(volunteer) == original_block
+    assert no_show_strikes(signup) == []
+    assert "block start is unknown; retaining until expiry" in caplog.text
 
 
 def test_correcting_unrelated_no_show_preserves_active_block(client, school):
@@ -308,7 +383,8 @@ def test_aged_out_strikes_do_not_expire_an_active_block(client, school):
         (volunteer["id"],),
     )
     run_sql(
-        "UPDATE users SET blocked_until = now() + interval '2 days' WHERE id = %s",
+        "UPDATE users SET blocked_at = now() - interval '12 days', "
+        "blocked_until = now() + interval '2 days' WHERE id = %s",
         (volunteer["id"],),
     )
     shift_for_new_signup = make_shift(school["id"], start_in=timedelta(days=5))
@@ -338,7 +414,8 @@ def test_correcting_original_strike_reverses_aged_out_block(client, school):
         (volunteer["id"],),
     )
     run_sql(
-        "UPDATE users SET blocked_until = now() + interval '2 days' WHERE id = %s",
+        "UPDATE users SET blocked_at = now() - interval '12 days', "
+        "blocked_until = now() + interval '2 days' WHERE id = %s",
         (volunteer["id"],),
     )
     login_as(client, coordinator_id())
@@ -346,7 +423,7 @@ def test_correcting_original_strike_reverses_aged_out_block(client, school):
     assert client.post(f"/signups/{signup['id']}/attendance",
                        data={"outcome": "present"}).status_code == 302
 
-    assert blocked_until(volunteer) is None
+    assert block_timestamps(volunteer) == {"blocked_at": None, "blocked_until": None}
     assert no_show_strikes(signup) == []
 
 
@@ -354,18 +431,40 @@ def test_additional_strike_does_not_extend_active_block(client, school):
     volunteer = cleared_volunteer()
     for _ in range(3):
         add_strike(volunteer["id"], "late_cancel")
-    expected_expiry = run_sql(
-        "UPDATE users SET blocked_until = now() + interval '7 days' "
-        "WHERE id = %s RETURNING blocked_until",
+    expected_block = run_sql(
+        "UPDATE users SET blocked_at = now() - interval '7 days', "
+        "blocked_until = now() + interval '7 days' "
+        "WHERE id = %s RETURNING blocked_at, blocked_until",
         (volunteer["id"],),
-    )[0]["blocked_until"]
+    )[0]
     shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
 
     _, response = mark_no_show(client, volunteer, shift)
 
     assert response.status_code == 302
-    assert blocked_until(volunteer) == expected_expiry
+    assert block_timestamps(volunteer) == expected_block
     assert len(strikes_for(volunteer)) == 4
+
+
+def test_new_block_after_expiry_records_new_start(client, school):
+    volunteer = cleared_volunteer()
+    old_block = one(
+        "UPDATE users SET blocked_at = now() - interval '15 days', "
+        "blocked_until = now() - interval '1 day' "
+        "WHERE id = %s RETURNING blocked_at, blocked_until",
+        (volunteer["id"],),
+    )
+    add_strike(volunteer["id"], "late_cancel")
+    add_strike(volunteer["id"], "late_cancel")
+    shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+
+    _, response = mark_no_show(client, volunteer, shift)
+
+    assert response.status_code == 302
+    new_block = block_timestamps(volunteer)
+    assert new_block["blocked_at"] > old_block["blocked_at"]
+    assert new_block["blocked_at"] > old_block["blocked_until"]
+    assert new_block["blocked_until"] - new_block["blocked_at"] == timedelta(days=14)
 
 
 def test_no_show_marked_twice_does_not_duplicate_strike_or_extend_block(client, school):
@@ -514,6 +613,77 @@ def wait_for_volunteer_lock_waiters(expected):
             return True
         time.sleep(0.05)
     return False
+
+
+def test_concurrent_no_shows_count_strikes_committed_after_transaction_start(school):
+    volunteer = cleared_volunteer()
+    add_strike(volunteer["id"], "late_cancel")
+    owner_shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    waiter_shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    owner_signup = make_signup(owner_shift["id"], volunteer["id"])
+    waiter_signup = make_signup(waiter_shift["id"], volunteer["id"])
+    ready = threading.Event()
+    proceed = threading.Event()
+    waiter_details = {}
+    errors = []
+
+    def record_waiting_no_show():
+        try:
+            with psycopg.connect(
+                    os.environ["DATABASE_URL"], row_factory=dict_row,
+                    options="-c statement_timeout=15000 -c lock_timeout=15000") as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT now() AS started_at, pg_backend_pid() AS pid")
+                    waiter_details.update(cur.fetchone())
+                    ready.set()
+                    if not proceed.wait(timeout=30):
+                        raise TimeoutError("The lock-holding transaction did not start.")
+                    attendance_rules.mark(cur, waiter_signup["id"], "no_show")
+        except Exception as error:
+            errors.append(error)
+        finally:
+            ready.set()
+
+    waiter = threading.Thread(target=record_waiting_no_show)
+    waiter.start()
+    try:
+        assert ready.wait(timeout=30), "waiting transaction did not start"
+        assert not errors
+        with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as owner:
+            with owner.cursor() as cur:
+                cur.execute("SELECT pg_backend_pid() AS pid")
+                owner_pid = cur.fetchone()["pid"]
+                attendance_rules.mark(cur, owner_signup["id"], "no_show")
+                proceed.set()
+                deadline = time.monotonic() + 10
+                waiting = False
+                while time.monotonic() < deadline:
+                    waiting = one(
+                        "SELECT %s = ANY(pg_blocking_pids(%s)) AS waiting",
+                        (owner_pid, waiter_details["pid"]),
+                    )["waiting"]
+                    if waiting:
+                        break
+                    time.sleep(0.05)
+                assert waiting, "second no-show did not wait for the volunteer lock"
+                cur.execute("SELECT clock_timestamp() AS released_after")
+                released_after = cur.fetchone()["released_after"]
+            owner.commit()
+    finally:
+        proceed.set()
+        waiter.join(timeout=30)
+
+    assert not waiter.is_alive()
+    assert not errors
+    owner_strikes = no_show_strikes(owner_signup)
+    assert len(owner_strikes) == len(no_show_strikes(waiter_signup)) == 1
+    owner_strike = owner_strikes[0]
+    assert owner_strike["created_at"] > waiter_details["started_at"]
+    assert len(strikes_for(volunteer)) == 3
+    block = block_timestamps(volunteer)
+    observed_at = one("SELECT clock_timestamp() AS observed_at")["observed_at"]
+    assert released_after <= block["blocked_at"] <= observed_at
+    assert block["blocked_until"] - block["blocked_at"] == timedelta(days=14)
 
 
 def test_deadlock_retry_restarts_the_whole_transaction(monkeypatch):

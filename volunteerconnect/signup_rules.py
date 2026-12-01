@@ -17,10 +17,14 @@ Locking, so that two requests at the same moment can't both succeed:
 Phase 2 eligibility checks, including travel and the strike block, live in
 eligibility_errors().
 """
+import logging
+
 from flask import current_app
 from werkzeug.exceptions import NotFound
 
 from .volunteer_status import volunteer_statuses
+
+log = logging.getLogger(__name__)
 
 LATE_CANCEL_HOURS = 24          # rule 7 (placeholder to confirm with the coordinator)
 STRIKE_THRESHOLD = 3            # rule 8 (placeholder to confirm with the coordinator)
@@ -147,15 +151,22 @@ def check_signup_block(cur, volunteer_id):
     return None
 
 
+def _block_time(cur):
+    cur.execute("SELECT clock_timestamp() AS block_time")
+    return cur.fetchone()["block_time"]
+
+
 def apply_strike_block(cur, volunteer_id):
     """Start a block at the strike threshold; caller holds the volunteer lock."""
+    # Transaction time can predate a wait for the volunteer lock.
+    block_time = _block_time(cur)
     cur.execute(
         """SELECT count(*) AS n
            FROM strikes
            WHERE volunteer_id = %s
-             AND created_at >= now() - make_interval(days => %s)
-             AND created_at <= now()""",
-        (volunteer_id, STRIKE_LOOKBACK_DAYS),
+             AND created_at >= %s - make_interval(days => %s)
+             AND created_at <= %s""",
+        (volunteer_id, block_time, STRIKE_LOOKBACK_DAYS, block_time),
     )
     if cur.fetchone()["n"] < STRIKE_THRESHOLD:
         return
@@ -164,28 +175,35 @@ def apply_strike_block(cur, volunteer_id):
     # when a later qualifying strike still meets the threshold.
     cur.execute(
         """UPDATE users
-           SET blocked_until = now() + make_interval(days => %s)
-           WHERE id = %s AND (blocked_until IS NULL OR blocked_until <= now())""",
-        (SIGNUP_BLOCK_DAYS, volunteer_id),
+           SET blocked_at = %s,
+               blocked_until = %s + make_interval(days => %s)
+           WHERE id = %s AND (blocked_until IS NULL OR blocked_until <= %s)""",
+        (block_time, block_time, SIGNUP_BLOCK_DAYS, volunteer_id, block_time),
     )
 
 
 def reverse_block_if_below_threshold(cur, volunteer_id):
     """Undo a block only if a correction invalidates its original threshold.
 
-    The fixed block duration lets us recover its start from blocked_until.
-    Counting at that original timestamp avoids clearing a block just because
-    its qualifying strikes later aged out of the rolling window.
+    Counting at the recorded start avoids clearing a block just because its
+    qualifying strikes later aged out of the rolling window.
     """
     cur.execute(
-        """SELECT blocked_until > now() AS active,
-                  blocked_until - make_interval(days => %s) AS block_started_at
+        """SELECT blocked_until > now() AS active, blocked_at
            FROM users
            WHERE id = %s""",
-        (SIGNUP_BLOCK_DAYS, volunteer_id),
+        (volunteer_id,),
     )
     block = cur.fetchone()
     if not block or not block["active"]:
+        return
+
+    if block["blocked_at"] is None:
+        log.warning(
+            "Cannot automatically reverse active signup block for volunteer %s: "
+            "block start is unknown; retaining until expiry.",
+            volunteer_id,
+        )
         return
 
     cur.execute(
@@ -194,12 +212,12 @@ def reverse_block_if_below_threshold(cur, volunteer_id):
            WHERE volunteer_id = %s
              AND created_at >= %s - make_interval(days => %s)
              AND created_at <= %s""",
-        (volunteer_id, block["block_started_at"], STRIKE_LOOKBACK_DAYS,
-         block["block_started_at"]),
+        (volunteer_id, block["blocked_at"], STRIKE_LOOKBACK_DAYS,
+         block["blocked_at"]),
     )
     if cur.fetchone()["n"] < STRIKE_THRESHOLD:
         cur.execute(
-            """UPDATE users SET blocked_until = NULL
+            """UPDATE users SET blocked_until = NULL, blocked_at = NULL
                WHERE id = %s AND blocked_until > now()""",
             (volunteer_id,),
         )

@@ -33,6 +33,18 @@ def test_coordinator_seeded_exactly_once():
     assert rows[0]["n"] == 1
 
 
+def test_signup_block_start_column_is_timestamptz_after_repeated_startup():
+    create_app()
+    create_app()
+    rows = _fetch(
+        """SELECT data_type FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'users'
+             AND column_name = 'blocked_at'"""
+    )
+    assert len(rows) == 1
+    assert rows[0]["data_type"] == "timestamp with time zone"
+
+
 def test_coordinator_password_is_hashed():
     create_app()
     rows = _fetch("SELECT password_hash FROM users WHERE role = 'coordinator'")
