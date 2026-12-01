@@ -8,6 +8,7 @@ the day their last clearance expires, without anyone recording or revoking
 anything. The users.status column is NOT authoritative for volunteers.
 """
 from datetime import date
+from typing import Optional
 
 from .db import query
 
@@ -35,7 +36,7 @@ VOLUNTEER_STATUS_ON_DATE_SQL = """
 """
 
 
-def volunteer_statuses(volunteer_ids, reference_date: date | None = None):
+def volunteer_statuses(volunteer_ids, reference_date: Optional[date] = None):
     """Return {volunteer_id: 'active' or 'pending'} for the given ids, in one query."""
     if not volunteer_ids:
         return {}
