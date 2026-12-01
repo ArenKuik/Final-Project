@@ -183,13 +183,13 @@ def apply_strike_block(cur, volunteer_id):
 
 
 def reverse_block_if_below_threshold(cur, volunteer_id):
-    """Undo a block only if a correction invalidates its original threshold.
+    """Undo a block only if no remaining strikes justified it during the block.
 
-    Counting at the recorded start avoids clearing a block just because its
-    qualifying strikes later aged out of the rolling window.
+    Check the start and each later strike, so ordinary aging cannot undo a
+    valid block and later strikes can replace a corrected original strike.
     """
     cur.execute(
-        """SELECT blocked_until > now() AS active, blocked_at
+        """SELECT blocked_until > clock_timestamp() AS active, blocked_at
            FROM users
            WHERE id = %s""",
         (volunteer_id,),
@@ -207,18 +207,29 @@ def reverse_block_if_below_threshold(cur, volunteer_id):
         return
 
     cur.execute(
-        """SELECT count(*) AS n
-           FROM strikes
-           WHERE volunteer_id = %s
-             AND created_at >= %s - make_interval(days => %s)
-             AND created_at <= %s""",
-        (volunteer_id, block["blocked_at"], STRIKE_LOOKBACK_DAYS,
-         block["blocked_at"]),
+        """SELECT EXISTS (
+               SELECT 1
+               FROM (
+                   SELECT %s::timestamptz AS checked_at
+                   UNION ALL
+                   SELECT created_at FROM strikes
+                   WHERE volunteer_id = %s
+                     AND created_at > %s AND created_at <= clock_timestamp()
+               ) AS moments
+               WHERE (
+                   SELECT count(*) FROM strikes
+                   WHERE volunteer_id = %s
+                     AND created_at >= moments.checked_at - make_interval(days => %s)
+                     AND created_at <= moments.checked_at
+               ) >= %s
+           ) AS justified""",
+        (block["blocked_at"], volunteer_id, block["blocked_at"], volunteer_id,
+         STRIKE_LOOKBACK_DAYS, STRIKE_THRESHOLD),
     )
-    if cur.fetchone()["n"] < STRIKE_THRESHOLD:
+    if not cur.fetchone()["justified"]:
         cur.execute(
             """UPDATE users SET blocked_until = NULL, blocked_at = NULL
-               WHERE id = %s AND blocked_until > now()""",
+               WHERE id = %s AND blocked_until > clock_timestamp()""",
             (volunteer_id,),
         )
 

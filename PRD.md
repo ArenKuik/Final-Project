@@ -129,9 +129,11 @@ These are the back-end checks that make this more than storing records. Each run
 7. **Cancellation window.** Cancelling within 24 hours of the start counts as a late cancel.
 8. **No-show strikes (Phase 2).** Three no-shows or late cancels in 60 days block new sign-ups for 14 days.
    The block start is recorded after the volunteer lock is acquired and used for
-   attendance corrections. Existing active blocks with no recorded start remain
-   in effect until expiry; an attempted automatic reversal is logged instead of
-   inventing a start time.
+   attendance corrections. A correction retains the original expiry if the
+   remaining strikes justified the block at its start or later during the block,
+   even if those strikes have since aged out. Existing active blocks with no
+   recorded start remain in effect until expiry; an attempted automatic reversal
+   is logged instead of inventing a start time.
 9. **Hours.** Only shifts marked present count; hours = shift end minus start.
 10. **Attendance timing.** Attendance can be confirmed only after the shift has started, and can be changed until the coordinator closes the shift. The coordinator can close a shift only after its scheduled end time has passed and every confirmed volunteer is marked. The coordinator can reopen a closed shift to correct attendance, then close it again.
 11. **Rejoining.** A volunteer who cancels can sign up for the same shift again. This reuses their existing signups row and sets `created_at` to now, so they go to the back of the waitlist. This is why the unique (shift_id, volunteer_id) constraint is kept: each volunteer has at most one row per shift, whatever its history.

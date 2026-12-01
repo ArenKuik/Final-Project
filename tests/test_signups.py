@@ -191,8 +191,8 @@ def test_strike_window_sixty_day_boundary_is_deterministic(
             block_time = cur.fetchone()["block_time"]
             monkeypatch.setattr(rules, "_block_time", lambda _cur: block_time)
             cur.execute(
-                """INSERT INTO strikes (volunteer_id, reason)
-                   VALUES (%s, 'late_cancel'), (%s, 'no_show')""",
+                """INSERT INTO strikes (volunteer_id, reason, created_at)
+                   VALUES (%s, 'late_cancel', now()), (%s, 'no_show', now())""",
                 (volunteer["id"], volunteer["id"]),
             )
             cur.execute(
@@ -296,6 +296,59 @@ def test_correcting_no_show_removes_strike_and_reverses_threshold_block(client, 
     assert len(strikes_for(volunteer)) == 2
 
 
+def test_correcting_original_strike_retains_block_when_later_strike_qualifies(client, school):
+    volunteer = cleared_volunteer()
+    add_strike(volunteer["id"], "late_cancel")
+    add_strike(volunteer["id"], "late_cancel")
+    original_shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    original_signup, response = mark_no_show(client, volunteer, original_shift)
+    assert response.status_code == 302
+    original_block = block_timestamps(volunteer)
+
+    later_shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    later_signup, response = mark_no_show(client, volunteer, later_shift)
+    assert response.status_code == 302
+    login_as(client, coordinator_id())
+    assert client.post(f"/signups/{original_signup['id']}/attendance",
+                       data={"outcome": "present"}).status_code == 302
+    assert block_timestamps(volunteer) == original_block
+
+    future_shift = make_shift(school["id"], start_in=timedelta(days=5))
+    assert sign_up(client, volunteer, future_shift).status_code == 400
+    assert signup_of(volunteer, future_shift) is None
+
+    login_as(client, coordinator_id())
+    assert client.post(f"/signups/{later_signup['id']}/attendance",
+                       data={"outcome": "present"}).status_code == 302
+    assert block_timestamps(volunteer) == {"blocked_at": None, "blocked_until": None}
+
+
+def test_later_qualifying_strikes_preserve_block_after_they_age_out(client, school):
+    volunteer = cleared_volunteer()
+    add_strike(volunteer["id"], "late_cancel", age_days=63)
+    add_strike(volunteer["id"], "late_cancel", age_days=63)
+    shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    signup = make_signup(shift["id"], volunteer["id"], status="no_show")
+    run_sql(
+        """INSERT INTO strikes (volunteer_id, signup_id, reason, created_at)
+           VALUES (%s, %s, 'no_show', now() - interval '5 days')""",
+        (volunteer["id"], signup["id"]),
+    )
+    add_strike(volunteer["id"], "late_cancel", age_days=4)
+    expected_block = one(
+        """UPDATE users SET blocked_at = now() - interval '5 days',
+                            blocked_until = now() + interval '9 days'
+           WHERE id = %s RETURNING blocked_at, blocked_until""",
+        (volunteer["id"],),
+    )
+    login_as(client, coordinator_id())
+
+    assert client.post(f"/signups/{signup['id']}/attendance",
+                       data={"outcome": "present"}).status_code == 302
+    assert block_timestamps(volunteer) == expected_block
+    assert no_show_strikes(signup) == []
+
+
 def test_block_reversal_uses_recorded_start_after_duration_changes(
         client, school, monkeypatch):
     volunteer = cleared_volunteer()
@@ -340,6 +393,33 @@ def test_legacy_block_without_start_is_retained_on_correction(client, school, ca
     assert block_timestamps(volunteer) == original_block
     assert no_show_strikes(signup) == []
     assert "block start is unknown; retaining until expiry" in caplog.text
+
+
+def test_correction_uses_current_time_when_block_expires_after_transaction_start(school):
+    volunteer = cleared_volunteer()
+    shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    signup = make_signup(shift["id"], volunteer["id"], status="no_show")
+    run_sql(
+        "INSERT INTO strikes (volunteer_id, signup_id, reason) VALUES (%s, %s, 'no_show')",
+        (volunteer["id"], signup["id"]),
+    )
+    run_sql("UPDATE users SET blocked_at = now() - interval '1 day' WHERE id = %s",
+            (volunteer["id"],))
+
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT now() AS started_at")
+            started_at = cur.fetchone()["started_at"]
+            expired_block = one(
+                """UPDATE users SET blocked_until = clock_timestamp()
+                   WHERE id = %s RETURNING blocked_at, blocked_until""",
+                (volunteer["id"],),
+            )
+            assert expired_block["blocked_until"] > started_at
+            attendance_rules.mark(cur, signup["id"], "present")
+
+    assert block_timestamps(volunteer) == expired_block
+    assert no_show_strikes(signup) == []
 
 
 def test_correcting_unrelated_no_show_preserves_active_block(client, school):
@@ -394,6 +474,27 @@ def test_aged_out_strikes_do_not_expire_an_active_block(client, school):
     assert response.status_code == 400
     assert signup_of(volunteer, shift_for_new_signup) is None
     assert blocked_until(volunteer) is not None
+
+
+def test_correcting_unrelated_strike_preserves_block_after_original_strikes_age_out(
+        client, school):
+    volunteer = cleared_volunteer()
+    for _ in range(3):
+        add_strike(volunteer["id"], "late_cancel", age_days=71)
+    original_block = one(
+        """UPDATE users SET blocked_at = now() - interval '12 days',
+                            blocked_until = now() + interval '2 days'
+           WHERE id = %s RETURNING blocked_at, blocked_until""",
+        (volunteer["id"],),
+    )
+    shift = make_shift(school["id"], start_in=timedelta(minutes=-30))
+    signup, response = mark_no_show(client, volunteer, shift)
+    assert response.status_code == 302
+    login_as(client, coordinator_id())
+
+    assert client.post(f"/signups/{signup['id']}/attendance",
+                       data={"outcome": "present"}).status_code == 302
+    assert block_timestamps(volunteer) == original_block
 
 
 def test_correcting_original_strike_reverses_aged_out_block(client, school):
@@ -630,9 +731,10 @@ def test_concurrent_no_shows_count_strikes_committed_after_transaction_start(sch
     def record_waiting_no_show():
         try:
             with psycopg.connect(
-                    os.environ["DATABASE_URL"], row_factory=dict_row,
-                    options="-c statement_timeout=15000 -c lock_timeout=15000") as conn:
+                    os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
                 with conn.cursor() as cur:
+                    cur.execute("SET statement_timeout = 15000")
+                    cur.execute("SET lock_timeout = 15000")
                     cur.execute("SELECT now() AS started_at, pg_backend_pid() AS pid")
                     waiter_details.update(cur.fetchone())
                     ready.set()
