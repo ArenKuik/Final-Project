@@ -2,6 +2,7 @@
 import threading
 import time
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -248,8 +249,8 @@ def test_different_school_travel_buffer(client, school, gap_minutes, expected_st
     response = sign_up(client, volunteer, second)
     assert response.status_code == expected_status
     if expected_status == 400:
-        assert b"Insufficient travel time between shifts. Please allow at least 30 minutes " \
-               b"between your shifts at different schools." in response.data
+        assert b"Insufficient travel time between shifts." in response.data
+        assert b"requires at least 30 minutes of travel time" in response.data
         assert signup_of(volunteer, second) is None
     else:
         assert status_of(volunteer, second) == "confirmed"
@@ -265,8 +266,37 @@ def test_insufficient_travel_time_before_existing_shift_is_rejected(client, scho
 
     response = sign_up(client, volunteer, requested)
     assert response.status_code == 400
-    assert b"Insufficient travel time between shifts. Please allow at least 30 minutes " \
-           b"between your shifts at different schools." in response.data
+    assert b"Insufficient travel time between shifts." in response.data
+    assert b"requires at least 30 minutes of travel time" in response.data
+    assert signup_of(volunteer, requested) is None
+
+
+@pytest.mark.parametrize(("existing_first", "buffer_minutes"), [(True, 30), (False, 45)])
+def test_travel_buffer_error_identifies_conflicting_shift(
+        client, school, monkeypatch, existing_first, buffer_minutes):
+    monkeypatch.setitem(client.application.config, "TRAVEL_BUFFER_MINUTES", buffer_minutes)
+    other_school = make_school(required=["tb_test"])
+    existing = make_shift(school["id"])
+    requested = make_shift(other_school["id"])
+    if existing_first:
+        requested = place_shift_after(requested, existing, 15)
+    else:
+        existing = place_shift_after(existing, requested, 15)
+    volunteer = cleared_volunteer()
+    assert sign_up(client, volunteer, existing).status_code == 302
+
+    response = sign_up(client, volunteer, requested)
+
+    la = ZoneInfo("America/Los_Angeles")
+    starts = existing["start_at"].astimezone(la).strftime("%b %d, %H:%M")
+    ends = existing["end_at"].astimezone(la).strftime("%H:%M")
+    message = (
+        f"Insufficient travel time between shifts. Your shift at {school['name']} "
+        f"({starts}–{ends}) requires at least {buffer_minutes} "
+        "minutes of travel time between shifts at different schools."
+    )
+    assert response.status_code == 400
+    assert message.encode() in response.data
     assert signup_of(volunteer, requested) is None
 
 
@@ -340,8 +370,8 @@ def test_configured_travel_buffer_uses_new_duration(client, school, monkeypatch)
 
     response = sign_up(client, rejected_volunteer, too_close)
     assert response.status_code == 400
-    assert b"Insufficient travel time between shifts. Please allow at least 45 minutes " \
-           b"between your shifts at different schools." in response.data
+    assert b"Insufficient travel time between shifts." in response.data
+    assert b"requires at least 45 minutes of travel time" in response.data
     assert signup_of(rejected_volunteer, too_close) is None
     assert sign_up(client, accepted_volunteer, just_enough).status_code == 302
     assert status_of(accepted_volunteer, just_enough) == "confirmed"

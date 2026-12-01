@@ -130,7 +130,9 @@ def check_travel_buffer(cur, volunteer_id, shift):
     """Rule 4: different-school shifts need the configured travel gap."""
     buffer_minutes = current_app.config["TRAVEL_BUFFER_MINUTES"]
     cur.execute(
-        """SELECT s.name AS school_name
+        """SELECT s.name AS school_name,
+                  to_char(other.start_at AT TIME ZONE 'America/Los_Angeles', 'Mon DD, HH24:MI') AS starts,
+                  to_char(other.end_at AT TIME ZONE 'America/Los_Angeles', 'HH24:MI') AS ends
            FROM signups su
            JOIN shifts other ON other.id = su.shift_id
            JOIN schools s ON s.id = other.school_id
@@ -153,8 +155,9 @@ def check_travel_buffer(cur, volunteer_id, shift):
     )
     clash = cur.fetchone()
     if clash:
-        return (f"Insufficient travel time between shifts. Please allow at least {buffer_minutes} "
-                "minutes between your shifts at different schools.")
+        return (f"Insufficient travel time between shifts. Your shift at {clash['school_name']} "
+                f"({clash['starts']}–{clash['ends']}) requires at least {buffer_minutes} "
+                "minutes of travel time between shifts at different schools.")
     return None
 
 
