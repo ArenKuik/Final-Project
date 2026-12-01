@@ -23,6 +23,18 @@ def _require_env(name):
     return value
 
 
+def _travel_buffer_minutes():
+    """Return the configured minimum travel time, defaulting to 30 minutes."""
+    value = os.environ.get("TRAVEL_BUFFER_MINUTES", "30")
+    try:
+        minutes = int(value)
+    except ValueError as exc:
+        raise RuntimeError("TRAVEL_BUFFER_MINUTES must be a non-negative integer.") from exc
+    if minutes < 0:
+        raise RuntimeError("TRAVEL_BUFFER_MINUTES must be a non-negative integer.")
+    return minutes
+
+
 def create_app(test_config=None):
     # Locally, read variables from .env. On Cloud Run there is no .env file,
     # and the variables come from the service configuration instead.
@@ -32,6 +44,7 @@ def create_app(test_config=None):
     app.config.update(
         SECRET_KEY=_require_env("SECRET_KEY"),
         DATABASE_URL=_require_env("DATABASE_URL"),
+        TRAVEL_BUFFER_MINUTES=_travel_buffer_minutes(),
         DEBUG=os.environ.get("FLASK_DEBUG", "0") == "1",
         # Session cookie: only sent over HTTPS, hidden from JavaScript,
         # and not sent on cross-site POSTs.

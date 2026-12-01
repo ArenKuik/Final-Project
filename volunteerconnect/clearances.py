@@ -7,7 +7,8 @@ expires.
 """
 from flask import Blueprint, abort, flash, g, redirect, render_template, url_for
 
-from .db import query, today_la, transaction
+from .clearance_warnings import annotate_clearances, request_today_la
+from .db import query, transaction
 from .decorators import role_required
 from .forms import CLEARANCE_TYPES, ActionForm, ClearanceForm
 from .volunteer_status import volunteer_statuses
@@ -33,50 +34,57 @@ def refresh_volunteer_status(cur, volunteer_id):
     )
 
 
-def get_volunteer_or_404(volunteer_id):
+def get_volunteer_or_404(volunteer_id, reference_date=None):
     volunteer = query(
         "SELECT id, email, status FROM users WHERE id = %s AND role = 'volunteer'",
         (volunteer_id,), one=True,
     )
     if volunteer is None:
         abort(404)
-    volunteer["status"] = volunteer_statuses([volunteer_id])[volunteer_id]  # derived, not stored
+    reference_date = reference_date or request_today_la()
+    volunteer["status"] = volunteer_statuses(
+        [volunteer_id], reference_date=reference_date
+    )[volunteer_id]  # derived, not stored
     return volunteer
 
 
-def clearances_for(volunteer_id):
-    return query(
-        """SELECT id, type, expires_on, verified_at,
-                  expires_on < (now() AT TIME ZONE 'America/Los_Angeles')::date AS expired
-            FROM clearances WHERE volunteer_id = %s ORDER BY type""",
+def clearances_for(volunteer_id, reference_date=None):
+    rows = query(
+        "SELECT id, type, expires_on, verified_at FROM clearances "
+        "WHERE volunteer_id = %s ORDER BY type",
         (volunteer_id,),
     )
+    return annotate_clearances(rows, reference_date or request_today_la())
 
 
 @bp.route("")
 @role_required("coordinator")
 def list_volunteers():
+    reference_date = request_today_la()
     volunteers = query("SELECT id, email FROM users WHERE role = 'volunteer' ORDER BY email")
-    statuses = volunteer_statuses([v["id"] for v in volunteers])  # derived, not stored
+    statuses = volunteer_statuses(
+        [v["id"] for v in volunteers], reference_date=reference_date
+    )  # derived, not stored
     for v in volunteers:
         v["status"] = statuses[v["id"]]
     rows = query(
-        """SELECT c.volunteer_id, c.type, c.expires_on,
-                  c.expires_on < (now() AT TIME ZONE 'America/Los_Angeles')::date AS expired
+        """SELECT c.volunteer_id, c.type, c.expires_on
             FROM clearances c JOIN users u ON u.id = c.volunteer_id
             WHERE u.role = 'volunteer' ORDER BY c.type"""
     )
     by_volunteer = {}
-    for row in rows:
+    for row in annotate_clearances(rows, reference_date):
         by_volunteer.setdefault(row["volunteer_id"], []).append(row)
     return render_template("volunteers/list.html", volunteers=volunteers,
                            clearances=by_volunteer, labels=dict(CLEARANCE_TYPES))
 
 
-def render_detail(volunteer, form, status=200):
+def render_detail(volunteer, form, status=200, reference_date=None):
+    reference_date = reference_date or request_today_la()
     return render_template(
         "volunteers/detail.html", volunteer=volunteer, form=form,
-        clearances=clearances_for(volunteer["id"]), action_form=ActionForm(),
+        clearances=clearances_for(volunteer["id"], reference_date),
+        action_form=ActionForm(),
         labels=dict(CLEARANCE_TYPES),
     ), status
 
@@ -84,20 +92,25 @@ def render_detail(volunteer, form, status=200):
 @bp.route("/<int:volunteer_id>")
 @role_required("coordinator")
 def volunteer_detail(volunteer_id):
-    return render_detail(get_volunteer_or_404(volunteer_id), ClearanceForm())
+    reference_date = request_today_la()
+    volunteer = get_volunteer_or_404(volunteer_id, reference_date)
+    return render_detail(volunteer, ClearanceForm(), reference_date=reference_date)
 
 
 @bp.route("/<int:volunteer_id>/clearances", methods=["POST"])
 @role_required("coordinator")
 def record_clearance(volunteer_id):
-    volunteer = get_volunteer_or_404(volunteer_id)
+    reference_date = request_today_la()
+    volunteer = get_volunteer_or_404(volunteer_id, reference_date)
     form = ClearanceForm()
     valid = form.validate_on_submit()
-    if valid and form.expires_on.data < today_la():
+    if valid and form.expires_on.data < reference_date:
         form.expires_on.errors.append("Expiry date can't be in the past.")
         valid = False
     if not valid:
-        return render_detail(volunteer, form, status=400)
+        return render_detail(
+            volunteer, form, status=400, reference_date=reference_date
+        )
 
     with transaction() as cur:
         # One row per type per volunteer: recording the same type again

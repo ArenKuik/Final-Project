@@ -8,7 +8,12 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 from . import attendance_rules
 from . import signup_rules as rules
 from . import swaps
-from .db import query, transaction
+from .db import (
+    TransactionRetriesExhausted,
+    query,
+    run_transaction_with_retry,
+    transaction,
+)
 from .decorators import role_required
 from .forms import ActionForm
 
@@ -20,6 +25,12 @@ def run_waitlist_expiry():
     never holds locks while the main action runs."""
     with transaction() as cur:
         rules.expire_waitlists(cur)
+
+
+def cancel_and_mark_stale(cur, signup_id, by_coordinator=False):
+    result = rules.cancel_signup(cur, signup_id, by_coordinator=by_coordinator)
+    swaps.mark_stale_for_signup(cur, signup_id)
+    return result
 
 
 # ---------- volunteer ----------
@@ -129,12 +140,16 @@ def cancel(signup_id):
 
     run_waitlist_expiry()
     try:
-        with transaction() as cur:
-            result = rules.cancel_signup(cur, signup_id)
-            swaps.mark_stale_for_signup(cur, signup_id)
+        result = run_transaction_with_retry(
+            lambda cur: cancel_and_mark_stale(cur, signup_id)
+        )
     except rules.SignupRefused as refused:
         flash(str(refused), "error")
         return render_my_signups(status=400)
+    except TransactionRetriesExhausted:
+        flash("We couldn't complete the cancellation because of concurrent updates. "
+              "No changes were saved; please try again.", "error")
+        return render_my_signups(status=503)
 
     if result["late"]:
         flash(f"Sign-up cancelled. Because the shift starts within {rules.LATE_CANCEL_HOURS} hours, "
@@ -261,11 +276,15 @@ def remove(signup_id):
     if shift is None:
         abort(404)
     try:
-        with transaction() as cur:
-            result = rules.cancel_signup(cur, signup_id, by_coordinator=True)
-            swaps.mark_stale_for_signup(cur, signup_id)
+        result = run_transaction_with_retry(
+            lambda cur: cancel_and_mark_stale(cur, signup_id, by_coordinator=True)
+        )
     except rules.SignupRefused as refused:
         flash(str(refused), "error")
+    except TransactionRetriesExhausted:
+        flash("We couldn't complete the removal because of concurrent updates. "
+              "No changes were saved; please try again.", "error")
+        return render_shift_detail(shift["shift_id"], status=503)
     else:
         message = "Volunteer removed."
         if result["promoted"]:

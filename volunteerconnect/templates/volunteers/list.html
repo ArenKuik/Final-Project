@@ -15,8 +15,11 @@
                 <td><span class="status-badge status-{{ v.status }}">{{ v.status|capitalize }}</span></td>
                 <td>
                   {% for c in clearances.get(v.id, []) %}
-                    <div class="{{ 'expired' if c.expired }}">
-                      {{ labels.get(c.type, c.type) }} — {{ "expired" if c.expired else "expires" }} {{ c.expires_on.isoformat() }}
+                    <div class="clearance-item clearance-{{ c.expiry_status }}">
+                      <strong>{{ labels.get(c.type, c.type) }}</strong> — Expires {{ c.expires_on.isoformat() }}
+                      <span class="clearance-state">{{ c.expiry_label }}</span>
+                      <span>{{ c.expiry_message }}</span>
+                      {% if c.expiry_guidance %}<span>{{ c.expiry_guidance }}</span>{% endif %}
                     </div>
                   {% else %}
                     None

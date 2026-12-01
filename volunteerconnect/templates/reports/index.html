@@ -7,6 +7,7 @@
       <h1>{{ "Hours at my school" if current_user.role == "teacher" else "Volunteer hours" }}</h1>
       <p class="total-hours"><span>{{ total|hours }}</span> hours in total</p>
     </div>
+    <p><a class="button button-outline" href="{{ url_for('reports.staffing') }}">View staffing and fill rates</a></p>
 
     <h2>By school</h2>
     <div class="table-wrap">

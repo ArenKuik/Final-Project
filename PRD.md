@@ -116,6 +116,25 @@ Phase 1 is the minimum that meets the assignment; build it first and deploy it b
 - [ ] Reports: fill rate per school, understaffed schools
 - [ ] Swap requests with coordinator approval (partially implemented; shared eligibility integration and runtime validation pending)
 
+**Staffing reports.** The staffing report defaults to the next 30 Los Angeles
+calendar days, including today, and supports a custom inclusive start and end
+date of at most 366 inclusive calendar days. It includes upcoming open and full
+shifts that have not started, and excludes cancelled, completed, and already-started
+shifts. Only confirmed sign-ups count as filled positions; waitlisted, cancelled, present, and no-show
+sign-ups do not count. Fill rate is confirmed positions divided by required
+capacity, calculated from totals for the overall rate. A school is
+understaffed when any included shift has unfilled capacity. Schools without
+included shifts show "No scheduled shifts" and an N/A fill rate. Coordinators
+see all schools, teachers see only their own school, and volunteers cannot
+access staffing reports.
+
+**Clearance expiry warnings.** Show warnings in the app on a volunteer's own
+dashboard and on coordinator volunteer list/detail pages. Use the Los Angeles
+date: more than 30 days remaining is valid, 8–30 days is expiring soon, 1–7
+days is urgent, zero days expires today, and negative days is expired. A
+clearance remains valid on its expiration date. These warnings are informational
+and do not change signup eligibility; no email or SMS notification is sent.
+
 ## Business rules
 
 These are the back-end checks that make this more than storing records. Each runs inside a database transaction so two simultaneous requests cannot both succeed.
@@ -129,6 +148,12 @@ These are the back-end checks that make this more than storing records. Each run
    pass rules 1, 3 and 4 and are not blocked by rule 8 for their new shifts.
 7. **Cancellation window.** Cancelling within 24 hours of the start counts as a late cancel.
 8. **No-show strikes (Phase 2).** Three no-shows or late cancels in 60 days block new sign-ups for 14 days.
+   The block start is recorded after the volunteer lock is acquired and used for
+   attendance corrections. A correction retains the original expiry if the
+   remaining strikes justified the block at its start or later during the block,
+   even if those strikes have since aged out. Existing active blocks with no
+   recorded start remain in effect until expiry; an attempted automatic reversal
+   is logged instead of inventing a start time.
 9. **Hours.** Only shifts marked present count; hours = shift end minus start.
 10. **Attendance timing.** Attendance can be confirmed only after the shift has started, and can be changed until the coordinator closes the shift. The coordinator can close a shift only after its scheduled end time has passed and every confirmed volunteer is marked. The coordinator can reopen a closed shift to correct attendance, then close it again.
 11. **Rejoining.** A volunteer who cancels can sign up for the same shift again. This reuses their existing signups row and sets `created_at` to now, so they go to the back of the waitlist. This is why the unique (shift_id, volunteer_id) constraint is kept: each volunteer has at most one row per shift, whatever its history.
@@ -146,7 +171,7 @@ Ten tables in PostgreSQL. Records link by id, never by name, so renaming a user 
 
 | Table | Key columns | Notes |
 | --- | --- | --- |
-| users | id, email, display_name, password_hash, role, school_id, status, blocked_until | role = coordinator / teacher / volunteer; school_id only for teachers; status = pending / active |
+| users | id, email, display_name, password_hash, role, school_id, status, blocked_at, blocked_until | role = coordinator / teacher / volunteer; school_id only for teachers; status = pending / active |
 | schools | id, name, address, invite_code, required_clearances | invite_code is random and can be regenerated; required_clearances is a `text[]` |
 | clearances | id, volunteer_id, type, verified_by, verified_at, expires_on | type = TB test / background check; one row per type per volunteer |
 | help_requests | id, school_id, teacher_id, activity, room, date, start_time, end_time, volunteers_needed, status, coordinator_note | status = submitted / changes_requested / approved / rejected; coordinator_note explains requested changes |
