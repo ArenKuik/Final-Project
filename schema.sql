@@ -114,3 +114,4 @@ CREATE INDEX IF NOT EXISTS login_attempts_email_time ON login_attempts (email, a
 
 -- Future schema changes go below, as ALTER TABLE ... IF NOT EXISTS.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ;
+ALTER TABLE strikes ALTER COLUMN created_at SET DEFAULT clock_timestamp();
