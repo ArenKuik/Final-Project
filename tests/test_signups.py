@@ -2,6 +2,7 @@
 import threading
 import time
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -51,6 +52,20 @@ def status_of(volunteer, shift):
 
 def shift_status(shift):
     return one("SELECT status FROM shifts WHERE id = %s", (shift["id"],))["status"]
+
+
+def place_shift_after(shift, previous_shift, gap_minutes, duration_minutes=120):
+    """Set an exact gap using the previous shift's stored end timestamp."""
+    return one(
+        """UPDATE shifts AS target
+           SET start_at = previous.end_at + make_interval(mins => %s),
+               end_at = previous.end_at + make_interval(mins => %s)
+                   + make_interval(mins => %s)
+           FROM shifts AS previous
+           WHERE target.id = %s AND previous.id = %s
+           RETURNING target.*""",
+        (gap_minutes, gap_minutes, duration_minutes, shift["id"], previous_shift["id"]),
+    )
 
 
 def cancel(client, volunteer, signup):
@@ -208,11 +223,188 @@ def test_overlap_with_waitlisted_signup_also_refused(client, school):
 
 def test_back_to_back_shifts_allowed(client, school):
     first = make_shift(school["id"], start_in=timedelta(days=5), hours=2)
-    second = make_shift(school["id"], start_in=timedelta(days=5, hours=2), hours=2)
+    second = make_shift(school["id"], hours=2)
+    second = place_shift_after(second, first, 0)
     volunteer = cleared_volunteer()
     assert sign_up(client, volunteer, first).status_code == 302
     assert sign_up(client, volunteer, second).status_code == 302
     assert status_of(volunteer, second) == "confirmed"
+
+
+@pytest.mark.parametrize(("gap_minutes", "expected_status"), [
+    (0, 400),
+    (29, 400),
+    (30, 302),
+    (45, 302),
+])
+def test_different_school_travel_buffer(client, school, gap_minutes, expected_status):
+    other_school = make_school(required=["tb_test"])
+    first = make_shift(school["id"], start_in=timedelta(days=5), hours=2)
+    second = make_shift(other_school["id"], hours=2)
+    second = place_shift_after(second, first, gap_minutes)
+    assert (second["start_at"] - first["end_at"]).total_seconds() == gap_minutes * 60
+    volunteer = cleared_volunteer()
+    assert sign_up(client, volunteer, first).status_code == 302
+
+    response = sign_up(client, volunteer, second)
+    assert response.status_code == expected_status
+    if expected_status == 400:
+        assert b"Insufficient travel time between shifts." in response.data
+        assert b"requires at least 30 minutes of travel time" in response.data
+        assert signup_of(volunteer, second) is None
+    else:
+        assert status_of(volunteer, second) == "confirmed"
+
+
+def test_insufficient_travel_time_before_existing_shift_is_rejected(client, school):
+    other_school = make_school(required=["tb_test"])
+    requested = make_shift(school["id"], start_in=timedelta(days=5), hours=2)
+    existing = make_shift(other_school["id"], hours=2)
+    existing = place_shift_after(existing, requested, 15)
+    volunteer = cleared_volunteer()
+    assert sign_up(client, volunteer, existing).status_code == 302
+
+    response = sign_up(client, volunteer, requested)
+    assert response.status_code == 400
+    assert b"Insufficient travel time between shifts." in response.data
+    assert b"requires at least 30 minutes of travel time" in response.data
+    assert signup_of(volunteer, requested) is None
+
+
+@pytest.mark.parametrize(("existing_first", "buffer_minutes"), [(True, 30), (False, 45)])
+def test_travel_buffer_error_identifies_conflicting_shift(
+        client, school, monkeypatch, existing_first, buffer_minutes):
+    monkeypatch.setitem(client.application.config, "TRAVEL_BUFFER_MINUTES", buffer_minutes)
+    other_school = make_school(required=["tb_test"])
+    existing = make_shift(school["id"])
+    requested = make_shift(other_school["id"])
+    if existing_first:
+        requested = place_shift_after(requested, existing, 15)
+    else:
+        existing = place_shift_after(existing, requested, 15)
+    volunteer = cleared_volunteer()
+    assert sign_up(client, volunteer, existing).status_code == 302
+
+    response = sign_up(client, volunteer, requested)
+
+    la = ZoneInfo("America/Los_Angeles")
+    starts = existing["start_at"].astimezone(la).strftime("%b %d, %H:%M")
+    ends = existing["end_at"].astimezone(la).strftime("%H:%M")
+    message = (
+        f"Insufficient travel time between shifts. Your shift at {school['name']} "
+        f"({starts}–{ends}) requires at least {buffer_minutes} "
+        "minutes of travel time between shifts at different schools."
+    )
+    assert response.status_code == 400
+    assert message.encode() in response.data
+    assert signup_of(volunteer, requested) is None
+
+
+def test_travel_buffer_ignores_cancelled_signup(client, school):
+    other_school = make_school(required=["tb_test"])
+    existing = make_shift(school["id"], start_in=timedelta(days=5), hours=2)
+    requested = make_shift(other_school["id"], start_in=timedelta(days=5, hours=2))
+    volunteer = cleared_volunteer()
+    make_signup(existing["id"], volunteer["id"], status="cancelled")
+
+    assert sign_up(client, volunteer, requested).status_code == 302
+    assert status_of(volunteer, requested) == "confirmed"
+
+
+def test_travel_buffer_ignores_cancelled_shift(client, school):
+    other_school = make_school(required=["tb_test"])
+    existing = make_shift(school["id"], status="cancelled",
+                          start_in=timedelta(days=5), hours=2)
+    requested = make_shift(other_school["id"], start_in=timedelta(days=5, hours=2))
+    volunteer = cleared_volunteer()
+    make_signup(existing["id"], volunteer["id"])
+
+    assert sign_up(client, volunteer, requested).status_code == 302
+    assert status_of(volunteer, requested) == "confirmed"
+
+
+def test_waitlist_promotion_skips_travel_buffer_conflict(client, school):
+    other_school = make_school(required=["tb_test"])
+    shift = make_shift(school["id"], start_in=timedelta(days=5), capacity=1)
+    holder, waiter = cleared_volunteer(), cleared_volunteer()
+    assert sign_up(client, holder, shift).status_code == 302
+    assert sign_up(client, waiter, shift).status_code == 302
+
+    nearby = make_shift(other_school["id"],
+                        start_in=timedelta(days=5, hours=2, minutes=15))
+    make_signup(nearby["id"], waiter["id"])
+    assert cancel(client, holder, signup_of(holder, shift)).status_code == 302
+
+    assert status_of(waiter, shift) == "waitlisted"
+    assert shift_status(shift) == "open"
+
+
+def test_waitlisted_commitment_at_another_school_blocks_signup(client, school):
+    other_school = make_school(required=["tb_test"])
+    holder, waiter = cleared_volunteer(), cleared_volunteer()
+    existing = make_shift(other_school["id"], capacity=1)
+    assert sign_up(client, holder, existing).status_code == 302
+    assert sign_up(client, waiter, existing).status_code == 302
+    assert status_of(waiter, existing) == "waitlisted"
+
+    requested = make_shift(school["id"], hours=2)
+    requested = place_shift_after(requested, existing, 15)
+    response = sign_up(client, waiter, requested)
+
+    assert response.status_code == 400
+    assert b"Insufficient travel time between shifts." in response.data
+    assert signup_of(waiter, requested) is None
+
+
+def test_configured_travel_buffer_uses_new_duration(client, school, monkeypatch):
+    monkeypatch.setitem(client.application.config, "TRAVEL_BUFFER_MINUTES", 45)
+    other_school = make_school(required=["tb_test"])
+    first = make_shift(school["id"], start_in=timedelta(days=5), hours=2)
+    too_close = place_shift_after(make_shift(other_school["id"], hours=2), first, 44)
+    just_enough = place_shift_after(make_shift(other_school["id"], hours=2), first, 45)
+    assert (too_close["start_at"] - first["end_at"]).total_seconds() == 44 * 60
+    assert (just_enough["start_at"] - first["end_at"]).total_seconds() == 45 * 60
+    rejected_volunteer, accepted_volunteer = cleared_volunteer(), cleared_volunteer()
+    assert sign_up(client, rejected_volunteer, first).status_code == 302
+    assert sign_up(client, accepted_volunteer, first).status_code == 302
+
+    response = sign_up(client, rejected_volunteer, too_close)
+    assert response.status_code == 400
+    assert b"Insufficient travel time between shifts." in response.data
+    assert b"requires at least 45 minutes of travel time" in response.data
+    assert signup_of(rejected_volunteer, too_close) is None
+    assert sign_up(client, accepted_volunteer, just_enough).status_code == 302
+    assert status_of(accepted_volunteer, just_enough) == "confirmed"
+
+
+def test_concurrent_signups_cannot_violate_travel_buffer(app, school):
+    other_school = make_school(required=["tb_test"])
+    first = make_shift(school["id"], start_in=timedelta(days=5), hours=2)
+    second = place_shift_after(make_shift(other_school["id"], hours=2), first, 15)
+    volunteer = cleared_volunteer()
+    barrier = threading.Barrier(2)
+    results = []
+
+    def go(shift):
+        client = new_client(app)
+        login_as(client, volunteer["id"])
+        barrier.wait()
+        results.append(client.post(f"/shifts/{shift['id']}/signup").status_code)
+
+    threads = [threading.Thread(target=go, args=(shift,)) for shift in (first, second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert sorted(results) == [302, 400]
+    signups = run_sql(
+        "SELECT shift_id, status FROM signups WHERE volunteer_id = %s AND shift_id IN (%s, %s)",
+        (volunteer["id"], first["id"], second["id"]),
+    )
+    assert len(signups) == 1
+    assert signups[0]["status"] == "confirmed"
 
 
 # ---------- rule 5: waitlist promotion ----------
