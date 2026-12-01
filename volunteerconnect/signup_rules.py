@@ -137,7 +137,7 @@ def check_overlap(cur, volunteer_id, shift):
 def check_signup_block(cur, volunteer_id):
     """Rule 8: reject new sign-ups while a volunteer's temporary block is active."""
     cur.execute(
-        """SELECT blocked_until > now() AS blocked,
+        """SELECT blocked_until > clock_timestamp() AS blocked,
                   to_char(blocked_until AT TIME ZONE 'America/Los_Angeles',
                           'Mon DD at HH12:MI AM') AS expires_at
            FROM users
