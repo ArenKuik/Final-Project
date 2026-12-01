@@ -1794,6 +1794,152 @@ h1 span {
 
 /* ---- Hours and reports ---- */
 
+.staffing-report > h2,
+.staffing-report section > h2 {
+  margin: 30px 0 12px;
+  color: var(--navy);
+  font-size: 1.2rem;
+}
+
+.staffing-filter {
+  align-items: flex-end;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--white);
+}
+
+.staffing-filter input[type="date"] {
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid #c9d7df;
+  border-radius: 8px;
+  background: var(--white);
+  color: var(--ink);
+  font: inherit;
+}
+
+.staffing-period {
+  color: var(--muted);
+}
+
+.staffing-error {
+  padding: 12px 16px;
+  border-left: 4px solid #b42318;
+  border-radius: 8px;
+  background: #fdecea;
+  color: #7a271a;
+}
+
+.staffing-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 14px;
+}
+
+.staffing-stat {
+  min-height: 112px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--white);
+  box-shadow: var(--shadow);
+}
+
+.staffing-stat h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.staffing-stat p {
+  margin: 8px 0 0;
+  color: var(--navy);
+  font-size: 1.8rem;
+  font-weight: 750;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.staffing-stat-warning {
+  border-color: #f2c6a5;
+  background: #fff7ed;
+}
+
+.staffing-table {
+  min-width: 760px;
+}
+
+.staffing-status {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.staffing-status-understaffed {
+  background: #fdecea;
+  color: #912018;
+}
+
+.staffing-status-filled {
+  background: var(--pale-teal);
+  color: #12665f;
+}
+
+.staffing-status-empty {
+  background: var(--line);
+  color: #475467;
+}
+
+.staffing-progress {
+  display: flex;
+  min-width: 130px;
+  align-items: center;
+  gap: 8px;
+}
+
+.staffing-progress progress {
+  width: 90px;
+  height: 12px;
+  accent-color: var(--teal-dark);
+}
+
+.staffing-progress span {
+  min-width: 42px;
+  font-variant-numeric: tabular-nums;
+}
+
+.staffing-needs-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.staffing-needs-list li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 14px 16px;
+  border-left: 4px solid #b42318;
+  border-radius: 8px;
+  background: #fff7f5;
+}
+
+.staffing-empty {
+  padding: 14px 16px;
+  border: 1px dashed #c9d7df;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.65);
+  color: var(--muted);
+}
+
 .data-table .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -1822,4 +1968,19 @@ h1 span {
   margin: 28px 0 12px;
   color: var(--navy);
   font-size: 1.2rem;
+}
+
+@media (max-width: 640px) {
+  .staffing-filter {
+    align-items: stretch;
+  }
+
+  .staffing-filter label,
+  .staffing-filter input[type="date"] {
+    width: 100%;
+  }
+
+  .staffing-needs-list li {
+    flex-direction: column;
+  }
 }
