@@ -7,6 +7,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, session
 from psycopg.errors import UniqueViolation
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from .clearance_warnings import request_today_la
 from .db import PASSWORD_HASH_METHOD, query, transaction
 from .forms import LoginForm, LogoutForm, RegisterForm
 from .volunteer_status import volunteer_statuses
@@ -47,7 +48,10 @@ def load_current_user():
     elif g.user["role"] == "volunteer":
         # A volunteer's status is derived from unexpired clearances, never
         # read from the stored column (see volunteer_status.py).
-        g.user["status"] = volunteer_statuses([user_id])[user_id]
+        reference_date = request_today_la()
+        g.user["status"] = volunteer_statuses(
+            [user_id], reference_date=reference_date
+        )[user_id]
 
 
 @bp.route("/register", methods=["GET", "POST"])
