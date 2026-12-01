@@ -25,6 +25,10 @@
                   {% if s.shift_status == "cancelled" %}<div class="muted">Shift cancelled</div>{% endif %}
                 </td>
                 <td>
+                  {% if s.status == "confirmed" and not s.started and s.shift_status in ("open", "full") %}
+                    <a class="button button-small button-outline"
+                       href="{{ url_for('swaps.create_request', signup_id=s.id) }}">Request a swap</a>
+                  {% endif %}
                   {% if s.status in ("confirmed", "waitlisted") and not s.started %}
                     <form class="inline-form" method="post" action="{{ url_for('signups.cancel', signup_id=s.id) }}"
                           onsubmit="return confirm('Cancel this sign-up?');">

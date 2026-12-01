@@ -29,6 +29,9 @@ class RegisterForm(FlaskForm):
         Length(min=MIN_PASSWORD_LENGTH, max=200,
                message=f"Password must be at least {MIN_PASSWORD_LENGTH} characters."),
     ])
+    display_name = StringField("Display name (shown for swap requests)", validators=[
+        Optional(), Length(max=80),
+    ])
     # Only these two choices are accepted. A hand-built POST with
     # role=coordinator fails validation ("Not a valid choice").
     role = RadioField("I am a", choices=[
@@ -51,6 +54,21 @@ class LoginForm(FlaskForm):
 class ActionForm(FlaskForm):
     """No fields: used for one-click POST buttons (revoke, regenerate...)
     so that they still send a CSRF token."""
+
+
+class SwapRequestForm(FlaskForm):
+    target_signup_id = SelectField(
+        "Volunteer and shift",
+        coerce=int,
+        validators=[DataRequired(message="Choose a confirmed assignment.")],
+    )
+
+
+class RejectSwapForm(FlaskForm):
+    reason = TextAreaField("Reason for rejection", validators=[
+        DataRequired(message="Enter a reason for rejecting this swap."),
+        Length(max=1000),
+    ])
 
 
 class LogoutForm(ActionForm):

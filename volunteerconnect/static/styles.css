@@ -1501,6 +1501,52 @@ h1 span {
   }
 }
 
+.swap-list {
+  display: grid;
+  gap: 16px;
+}
+
+.swap-card {
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--white);
+  box-shadow: var(--shadow);
+}
+
+.swap-card .detail-list {
+  margin-block: 14px;
+}
+
+.swap-status {
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.swap-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.swap-actions form {
+  margin: 0;
+}
+
+.swap-rejection {
+  padding: 10px 12px;
+  border-left: 4px solid #b42318;
+  background: #fff7f5;
+}
+
+.swap-empty {
+  padding: 16px;
+  border: 1px dashed #c9d7df;
+  border-radius: 10px;
+  color: var(--muted);
+}
+
 /* ---- Coordinator pages: tables, schools, volunteers ---- */
 
 .page-heading {

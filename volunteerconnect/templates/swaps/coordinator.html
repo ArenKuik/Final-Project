@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_field.html" import field_row %}
+{% block title %}Swap approvals | VolunteerConnect{% endblock %}
+{% block content %}
+<section class="section-space">
+  <div class="page-width">
+    <p class="form-switch-left"><a href="{{ url_for('main.dashboard') }}">← Dashboard</a></p>
+    <h1>Swap requests for approval</h1>
+    <form method="post" action="{{ url_for('swaps.cleanup') }}">
+      {{ action_form.hidden_tag() }}
+      <button class="button button-small button-outline" type="submit">Clean up stale requests</button>
+    </form>
+    {% if requests %}
+      <div class="swap-list">
+        {% for item in requests %}
+          <article class="swap-card">
+            <p class="swap-status">Awaiting coordinator decision</p>
+            <dl class="detail-list">
+              <dt>Requester</dt><dd>{{ item.requester_name or "Volunteer" }}</dd>
+              <dt>Requester shift</dt>
+              <dd>{{ item.source_school }} — {{ item.source_activity or "Shift" }},
+                  {{ item.source_start.strftime("%a %b %d, %Y %H:%M") }}</dd>
+              <dt>Recipient</dt><dd>{{ item.recipient_name or "Volunteer" }}</dd>
+              <dt>Recipient shift</dt>
+              <dd>{{ item.target_school }} — {{ item.target_activity or "Shift" }},
+                  {{ item.target_start.strftime("%a %b %d, %Y %H:%M") }}</dd>
+            </dl>
+            <div class="swap-actions">
+              <form method="post" action="{{ url_for('swaps.approve', request_id=item.id) }}">
+                {{ action_form.hidden_tag() }}
+                <button class="button button-small button-primary" type="submit">Approve exchange</button>
+              </form>
+              <form method="post" action="{{ url_for('swaps.reject', request_id=item.id) }}" novalidate>
+                {{ reject_form.hidden_tag() }}
+                {{ field_row(reject_form.reason, rows=2, id="reason-" ~ item.id) }}
+                <button class="button button-small button-outline" type="submit">Reject</button>
+              </form>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="swap-empty">There are no accepted swap requests awaiting a decision.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

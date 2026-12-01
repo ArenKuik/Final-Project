@@ -7,6 +7,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 
 from . import attendance_rules
 from . import signup_rules as rules
+from . import swaps
 from .db import (
     TransactionRetriesExhausted,
     query,
@@ -24,6 +25,12 @@ def run_waitlist_expiry():
     never holds locks while the main action runs."""
     with transaction() as cur:
         rules.expire_waitlists(cur)
+
+
+def cancel_and_mark_stale(cur, signup_id, by_coordinator=False):
+    result = rules.cancel_signup(cur, signup_id, by_coordinator=by_coordinator)
+    swaps.mark_stale_for_signup(cur, signup_id)
+    return result
 
 
 # ---------- volunteer ----------
@@ -134,7 +141,7 @@ def cancel(signup_id):
     run_waitlist_expiry()
     try:
         result = run_transaction_with_retry(
-            lambda cur: rules.cancel_signup(cur, signup_id)
+            lambda cur: cancel_and_mark_stale(cur, signup_id)
         )
     except rules.SignupRefused as refused:
         flash(str(refused), "error")
@@ -219,12 +226,16 @@ def mark_attendance(signup_id):
 
     try:
         with transaction() as cur:
-            attendance_rules.mark(cur, signup_id, outcome)
+            actual_shift_id = attendance_rules.mark(
+                cur, signup_id, outcome,
+                teacher_school_id=g.user["school_id"] if g.user["role"] == "teacher" else None,
+            )
+            swaps.mark_stale_for_signup(cur, signup_id)
     except attendance_rules.AttendanceRefused as refused:
         flash(str(refused), "error")
         return render_shift_detail(found["shift_id"], status=400)
     flash("Marked present." if outcome == "present" else "Marked as a no-show.", "success")
-    return redirect(url_for("signups.shift_detail", shift_id=found["shift_id"]))
+    return redirect(url_for("signups.shift_detail", shift_id=actual_shift_id))
 
 
 @bp.route("/shifts/<int:shift_id>/complete", methods=["POST"])
@@ -235,6 +246,7 @@ def complete_shift(shift_id):
     try:
         with transaction() as cur:
             attendance_rules.close_shift(cur, shift_id)
+            swaps.mark_stale_for_shift(cur, shift_id)
     except attendance_rules.AttendanceRefused as refused:
         flash(str(refused), "error")
         return render_shift_detail(shift_id, status=400)
@@ -268,7 +280,7 @@ def remove(signup_id):
         abort(404)
     try:
         result = run_transaction_with_retry(
-            lambda cur: rules.cancel_signup(cur, signup_id, by_coordinator=True)
+            lambda cur: cancel_and_mark_stale(cur, signup_id, by_coordinator=True)
         )
     except rules.SignupRefused as refused:
         flash(str(refused), "error")

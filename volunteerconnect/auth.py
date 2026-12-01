@@ -81,12 +81,14 @@ def register():
         else:
             # Volunteers wait for the coordinator to record their clearances.
             school_id, status = None, "pending"
+        display_name = (form.display_name.data or "").strip() or None
 
         try:
             query(
-                "INSERT INTO users (email, password_hash, role, school_id, status) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (email, generate_password_hash(form.password.data, method=PASSWORD_HASH_METHOD),
+                "INSERT INTO users (email, display_name, password_hash, role, school_id, status) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (email, display_name,
+                 generate_password_hash(form.password.data, method=PASSWORD_HASH_METHOD),
                  role, school_id, status),
             )
         except UniqueViolation:

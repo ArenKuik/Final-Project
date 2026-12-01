@@ -10,6 +10,7 @@
       {{ form.hidden_tag() }}
       {{ field_row(form.email, autocomplete="email") }}
       {{ field_row(form.password, autocomplete="new-password", hint="At least 10 characters.") }}
+      {{ field_row(form.display_name, autocomplete="nickname", hint="Optional. Your email is never shown to other volunteers.") }}
 
       <fieldset class="form-field role-choice{% if form.role.errors %} has-error{% endif %}">
         <legend>{{ form.role.label.text }}</legend>

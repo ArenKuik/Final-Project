@@ -39,6 +39,14 @@ class SignupRefused(Exception):
     """A rule said no. The message is shown to the volunteer."""
 
 
+class SwapEligibilityUnavailable(Exception):
+    """A required shared swap validator is not available on this branch."""
+
+    def __init__(self, errors=()):
+        self.errors = errors
+        super().__init__("Swap eligibility validation is temporarily unavailable.")
+
+
 # ---------- loading and locking ----------
 
 def lock_shift(cur, shift_id):
@@ -109,7 +117,7 @@ def check_clearance(cur, volunteer, shift):
     return None
 
 
-def check_overlap(cur, volunteer_id, shift):
+def check_overlap(cur, volunteer_id, shift, exclude_signup_ids=()):
     """Rule 3: no other confirmed or waitlisted sign-up whose times overlap.
     Back-to-back is fine (one ends at 11:00, the next starts at 11:00)."""
     cur.execute(
@@ -121,17 +129,33 @@ def check_overlap(cur, volunteer_id, shift):
            JOIN schools s ON s.id = o.school_id
            WHERE su.volunteer_id = %s
              AND su.status IN ('confirmed', 'waitlisted')
+             AND NOT (su.id = ANY(%s))
              AND o.status <> 'cancelled'
              AND o.id <> %s
              AND o.start_at < %s AND %s < o.end_at
            LIMIT 1""",
-        (volunteer_id, shift["id"], shift["end_at"], shift["start_at"]),
+        (volunteer_id, list(exclude_signup_ids), shift["id"],
+         shift["end_at"], shift["start_at"]),
     )
     clash = cur.fetchone()
     if clash:
         return (f"This overlaps your shift at {clash['school_name']} "
                 f"({clash['starts']}–{clash['ends']}).")
     return None
+
+
+def swap_eligibility_errors(cur, volunteer, shift, exclude_signup_ids):
+    """Validate a destination while ignoring the assignments being exchanged."""
+    if not callable(check_travel_buffer) or not callable(check_signup_block):
+        raise SwapEligibilityUnavailable()
+    errors = [
+        check_shift_open(shift),
+        check_clearance(cur, volunteer, shift),
+        check_overlap(cur, volunteer["id"], shift, exclude_signup_ids),
+        check_signup_block(cur, volunteer["id"]),
+        check_travel_buffer(cur, volunteer["id"], shift, exclude_signup_ids),
+    ]
+    return [error for error in errors if error]
 
 
 def check_signup_block(cur, volunteer_id):
@@ -234,7 +258,7 @@ def reverse_block_if_below_threshold(cur, volunteer_id):
         )
 
 
-def check_travel_buffer(cur, volunteer_id, shift):
+def check_travel_buffer(cur, volunteer_id, shift, exclude_signup_ids=()):
     """Rule 4: different-school shifts need the configured travel gap."""
     buffer_minutes = current_app.config["TRAVEL_BUFFER_MINUTES"]
     cur.execute(
@@ -246,6 +270,7 @@ def check_travel_buffer(cur, volunteer_id, shift):
            JOIN schools s ON s.id = other.school_id
            WHERE su.volunteer_id = %s
              AND su.status IN ('confirmed', 'waitlisted')
+             AND NOT (su.id = ANY(%s))
              AND other.status <> 'cancelled'
              AND other.school_id <> %s
              AND other.id <> %s
@@ -257,7 +282,7 @@ def check_travel_buffer(cur, volunteer_id, shift):
                   AND other.start_at < %s + make_interval(mins => %s))
              )
            LIMIT 1""",
-        (volunteer_id, shift["school_id"], shift["id"],
+        (volunteer_id, list(exclude_signup_ids), shift["school_id"], shift["id"],
          shift["start_at"], shift["start_at"], buffer_minutes,
          shift["end_at"], shift["end_at"], buffer_minutes),
     )
@@ -370,6 +395,8 @@ def cancel_signup(cur, signup_id, by_coordinator=False):
     lock_volunteer(cur, row["volunteer_id"])
     cur.execute("SELECT * FROM signups WHERE id = %s FOR UPDATE", (signup_id,))
     signup = cur.fetchone()
+    if signup["shift_id"] != shift["id"]:
+        raise SignupRefused("This assignment changed while the request was processing. Please reload.")
 
     if signup["status"] not in ACTIVE_SIGNUP:
         raise SignupRefused(f"This sign-up is already {signup['status'].replace('_', ' ')}.")
