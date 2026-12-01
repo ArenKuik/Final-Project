@@ -11,7 +11,7 @@ sign-ups marked present, so they can never disagree with attendance:
 
 HOURS_BY_VOLUNTEER_SQL below is that calculation; the hours pages will use it.
 """
-from werkzeug.exceptions import NotFound
+from werkzeug.exceptions import Forbidden, NotFound
 
 from .signup_rules import (
     apply_strike_block,
@@ -54,7 +54,7 @@ def check_can_mark(cur, shift):
     return None
 
 
-def mark(cur, signup_id, outcome):
+def mark(cur, signup_id, outcome, teacher_school_id=None):
     """Mark one confirmed volunteer present or no_show (can be changed later)."""
     if outcome not in OUTCOMES:
         raise ValueError(outcome)
@@ -63,6 +63,8 @@ def mark(cur, signup_id, outcome):
     if row is None:
         raise NotFound()
     shift = lock_shift(cur, row["shift_id"])
+    if teacher_school_id is not None and shift["school_id"] != teacher_school_id:
+        raise Forbidden()
     lock_volunteer(cur, row["volunteer_id"])
     cur.execute("SELECT * FROM signups WHERE id = %s FOR UPDATE", (signup_id,))
     signup = cur.fetchone()

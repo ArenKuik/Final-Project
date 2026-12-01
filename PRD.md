@@ -114,7 +114,7 @@ Phase 1 is the minimum that meets the assignment; build it first and deploy it b
 - [ ] No-show strikes and temporary sign-up block
 - [ ] Clearance expiry warnings
 - [ ] Reports: fill rate per school, understaffed schools
-- [ ] Swap requests with coordinator approval (partially implemented; shared eligibility integration and runtime validation pending)
+- [ ] Swap requests with coordinator approval
 
 **Staffing reports.** The staffing report defaults to the next 30 Los Angeles
 calendar days, including today, and supports a custom inclusive start and end
@@ -177,7 +177,7 @@ Ten tables in PostgreSQL. Records link by id, never by name, so renaming a user 
 | help_requests | id, school_id, teacher_id, activity, room, date, start_time, end_time, volunteers_needed, status, coordinator_note | status = submitted / changes_requested / approved / rejected; coordinator_note explains requested changes |
 | shifts | id, request_id, school_id, start_at, end_at, capacity, status | start_at and end_at are `timestamptz`; status = open / full / cancelled / completed |
 | signups | id, shift_id, volunteer_id, status, created_at | status = confirmed / waitlisted / cancelled / present / no_show; unique (shift_id, volunteer_id) |
-| swap_requests | id, from_signup_id, to_signup_id, from_shift_id, to_shift_id, status, decided_by | Phase 2; partially implemented, with snapshots and recipient consent |
+| swap_requests | id, from_signup_id, to_signup_id, from_shift_id, to_shift_id, status, decided_by | Phase 2; snapshots and recipient consent |
 | swap_request_assignments | signup_id, request_id | Active reservation preventing competing swaps |
 | strikes | id, volunteer_id, signup_id, reason, created_at | Phase 2; reason = no_show / late_cancel |
 | login_attempts | id, email, attempted_at | Failed-login rate limiting |
@@ -196,10 +196,9 @@ history. Stale requests are closed and release their active assignment
 reservations. Volunteer views show display names and shift details, never other
 volunteers' email addresses or sensitive records. Swaps involving signup rows
 with historical strike references are not allowed, preserving each strike's
-original signup association. Until the shared travel-buffer and signup-block
-validators are available on a branch, coordinator approval remains pending and
-does not exchange assignments or release reservations; it reports that
-eligibility validation is unavailable.
+original signup association. If the shared travel-buffer or signup-block
+validator is unavailable, coordinator approval remains pending and does not
+exchange assignments or release reservations.
 
 Tables are created with `CREATE TABLE IF NOT EXISTS` and are never dropped; schema changes use `ALTER TABLE`, so redeploys never erase data.
 

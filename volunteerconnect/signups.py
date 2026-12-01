@@ -226,13 +226,16 @@ def mark_attendance(signup_id):
 
     try:
         with transaction() as cur:
-            attendance_rules.mark(cur, signup_id, outcome)
+            actual_shift_id = attendance_rules.mark(
+                cur, signup_id, outcome,
+                teacher_school_id=g.user["school_id"] if g.user["role"] == "teacher" else None,
+            )
             swaps.mark_stale_for_signup(cur, signup_id)
     except attendance_rules.AttendanceRefused as refused:
         flash(str(refused), "error")
         return render_shift_detail(found["shift_id"], status=400)
     flash("Marked present." if outcome == "present" else "Marked as a no-show.", "success")
-    return redirect(url_for("signups.shift_detail", shift_id=found["shift_id"]))
+    return redirect(url_for("signups.shift_detail", shift_id=actual_shift_id))
 
 
 @bp.route("/shifts/<int:shift_id>/complete", methods=["POST"])

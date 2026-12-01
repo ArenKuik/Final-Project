@@ -10,7 +10,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, url_for
 from werkzeug.exceptions import NotFound
 
 from . import signup_rules as rules
-from .db import query, transaction
+from .db import TransactionRetriesExhausted, query, run_transaction_with_retry, transaction
 from .decorators import role_required
 from .forms import ActionForm, RejectSwapForm, SwapRequestForm
 
@@ -105,8 +105,8 @@ def _stale_reason(cur, request, rows):
 
 def _now(cur):
     if cur is None:
-        return query("SELECT now() AS value", one=True)["value"]
-    cur.execute("SELECT now() AS value")
+        return query("SELECT clock_timestamp() AS value", one=True)["value"]
+    cur.execute("SELECT clock_timestamp() AS value")
     return cur.fetchone()["value"]
 
 
@@ -222,6 +222,8 @@ def _known_eligibility_errors(cur, request, rows):
         shift = _shift_for_signup(cur, new_signup_id)
         if shift is None:
             return ["A destination shift no longer exists."], False
+        if rules.spots_taken(cur, shift["id"]) > shift["capacity"]:
+            return ["A destination shift exceeds its capacity."], False
         try:
             errors.extend(rules.swap_eligibility_errors(
                 cur, {"id": volunteer_row["volunteer_id"]}, shift, excluded
@@ -347,12 +349,25 @@ def _target_options(source_signup_id, requester_id):
              AND su.id <> %s
              AND sh.id <> (SELECT shift_id FROM signups WHERE id = %s)
              AND sh.status IN ('open', 'full')
-             AND sh.start_at > now()
+             AND sh.start_at > clock_timestamp()
+             AND EXISTS (
+                 SELECT 1 FROM clearances c
+                 WHERE c.volunteer_id = %s
+                   AND c.expires_on >= (clock_timestamp() AT TIME ZONE 'America/Los_Angeles')::date
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM unnest(sc.required_clearances) AS req(type)
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM clearances c
+                     WHERE c.volunteer_id = %s AND c.type = req.type
+                       AND c.expires_on >= (sh.start_at AT TIME ZONE 'America/Los_Angeles')::date
+                 )
+             )
              AND NOT EXISTS (
                  SELECT 1 FROM swap_request_assignments r WHERE r.signup_id = su.id
              )
            ORDER BY sh.start_at, sc.name, u.display_name""",
-        (requester_id, source_signup_id, source_signup_id),
+        (requester_id, source_signup_id, source_signup_id, requester_id, requester_id),
     )
 
 
@@ -362,72 +377,75 @@ def create_swap_request(source_signup_id, target_signup_id, requester_id):
         raise SwapConflict("Choose a different volunteer's signup.")
     _stale_conflicts([source_signup_id, target_signup_id])
 
+    def create_transaction(cur):
+        cur.execute(
+            """SELECT su.id, su.shift_id, su.volunteer_id
+               FROM signups su WHERE su.id = ANY(%s) ORDER BY su.id""",
+            ([source_signup_id, target_signup_id],),
+        )
+        initial = cur.fetchall()
+        if len(initial) != 2:
+            raise NotFound()
+        _lock_ids(cur, "shifts", [row["shift_id"] for row in initial])
+        volunteer_ids = [row["volunteer_id"] for row in initial]
+        _lock_ids(cur, "users", volunteer_ids)
+        rows = _assignment_rows(cur, [source_signup_id, target_signup_id], lock=True)
+        by_id = {row["id"]: row for row in rows}
+        source = by_id.get(source_signup_id)
+        target = by_id.get(target_signup_id)
+        if source is None or target is None:
+            raise NotFound()
+        initial_by_id = {row["id"]: row for row in initial}
+        if any(row["shift_id"] != initial_by_id[row["id"]]["shift_id"] for row in rows):
+            raise SwapConflict("An assignment changed while the request was processing. Please reload.")
+        if source["volunteer_id"] != requester_id:
+            abort(403)
+        if source["volunteer_id"] == target["volunteer_id"]:
+            raise SwapConflict("A swap must involve two different volunteers.")
+        if (
+            source["status"] != "confirmed"
+            or target["status"] != "confirmed"
+            or source["shift_status"] not in ("open", "full")
+            or target["shift_status"] not in ("open", "full")
+            or source["start_at"] <= _now(cur)
+            or target["start_at"] <= _now(cur)
+            or source["shift_id"] == target["shift_id"]
+        ):
+            raise SwapConflict("Both assignments must be confirmed future shifts.")
+
+        collision = _validate_live_request(
+            cur,
+            {
+                "id": None,
+                "from_signup_id": source_signup_id,
+                "to_signup_id": target_signup_id,
+                "from_shift_id": source["shift_id"],
+                "to_shift_id": target["shift_id"],
+                "status": "pending_recipient",
+            },
+            rows,
+            check_eligibility=False,
+        )
+        if collision:
+            raise SwapConflict(collision)
+
+        cur.execute(
+            """INSERT INTO swap_requests
+                   (from_signup_id, to_signup_id, from_shift_id, to_shift_id, status)
+               VALUES (%s, %s, %s, %s, 'pending_recipient')
+               RETURNING id""",
+            (source_signup_id, target_signup_id, source["shift_id"], target["shift_id"]),
+        )
+        request_id = cur.fetchone()["id"]
+        cur.execute(
+            """INSERT INTO swap_request_assignments (signup_id, request_id)
+               VALUES (%s, %s), (%s, %s)""",
+            (source_signup_id, request_id, target_signup_id, request_id),
+        )
+        return request_id
+
     try:
-        with transaction() as cur:
-            cur.execute(
-                """SELECT su.id, su.shift_id, su.volunteer_id
-                   FROM signups su WHERE su.id = ANY(%s) ORDER BY su.id""",
-                ([source_signup_id, target_signup_id],),
-            )
-            initial = cur.fetchall()
-            if len(initial) != 2:
-                raise NotFound()
-            _lock_ids(cur, "shifts", [row["shift_id"] for row in initial])
-            volunteer_ids = [row["volunteer_id"] for row in initial]
-            _lock_ids(cur, "users", volunteer_ids)
-            rows = _assignment_rows(
-                cur, [source_signup_id, target_signup_id], lock=True
-            )
-            by_id = {row["id"]: row for row in rows}
-            source = by_id.get(source_signup_id)
-            target = by_id.get(target_signup_id)
-            if source is None or target is None:
-                raise NotFound()
-            if source["volunteer_id"] != requester_id:
-                abort(403)
-            if source["volunteer_id"] == target["volunteer_id"]:
-                raise SwapConflict("A swap must involve two different volunteers.")
-            if (
-                source["status"] != "confirmed"
-                or target["status"] != "confirmed"
-                or source["shift_status"] not in ("open", "full")
-                or target["shift_status"] not in ("open", "full")
-                or source["start_at"] <= _now(cur)
-                or target["start_at"] <= _now(cur)
-                or source["shift_id"] == target["shift_id"]
-            ):
-                raise SwapConflict("Both assignments must be confirmed future shifts.")
-
-            collision = _validate_live_request(
-                cur,
-                {
-                    "id": None,
-                    "from_signup_id": source_signup_id,
-                    "to_signup_id": target_signup_id,
-                    "from_shift_id": source["shift_id"],
-                    "to_shift_id": target["shift_id"],
-                    "status": "pending_recipient",
-                },
-                rows,
-                check_eligibility=False,
-            )
-            if collision:
-                raise SwapConflict(collision)
-
-            cur.execute(
-                """INSERT INTO swap_requests
-                       (from_signup_id, to_signup_id, from_shift_id, to_shift_id, status)
-                   VALUES (%s, %s, %s, %s, 'pending_recipient')
-                   RETURNING id""",
-                (source_signup_id, target_signup_id, source["shift_id"], target["shift_id"]),
-            )
-            request_id = cur.fetchone()["id"]
-            cur.execute(
-                """INSERT INTO swap_request_assignments (signup_id, request_id)
-                   VALUES (%s, %s), (%s, %s)""",
-                (source_signup_id, request_id, target_signup_id, request_id),
-            )
-            return request_id
+        return run_transaction_with_retry(create_transaction)
     except UniqueViolation as error:
         if error.diag.constraint_name != "swap_request_assignments_pkey":
             raise
@@ -441,12 +459,12 @@ def _respond(request_id, volunteer_id, action):
         request, rows = _lock_request(cur, request_id)
         if request["status"] not in ACTIVE_STATUSES:
             raise SwapConflict("This swap request is no longer active.")
+        target = next((row for row in rows if row["id"] == request["to_signup_id"]), None)
+        if target is None or target["volunteer_id"] != volunteer_id:
+            abort(403)
         if len(rows) != 2:
             _mark_stale(cur, request_id, "The request has no valid target assignment.")
             return "stale"
-        target = next(row for row in rows if row["id"] == request["to_signup_id"])
-        if target["volunteer_id"] != volunteer_id:
-            abort(403)
         expected_status = (
             "pending_coordinator" if action == "withdraw_consent"
             else "pending_recipient"
@@ -521,7 +539,7 @@ def coordinator_reject(request_id, coordinator_id, reason):
 
 
 def coordinator_approve(request_id, coordinator_id):
-    with transaction() as cur:
+    def approve_transaction(cur):
         request, rows = _lock_request(cur, request_id)
         if request["status"] != "pending_coordinator":
             raise SwapConflict("Only accepted requests can be decided.")
@@ -557,13 +575,15 @@ def coordinator_approve(request_id, coordinator_id):
         _release_reservations(cur, request_id)
         return "approved"
 
+    return run_transaction_with_retry(approve_transaction)
+
 
 def _shift_for_signup(cur, signup_id):
     cur.execute(
         """SELECT sh.*, sc.name AS school_name,
-                  sh.start_at <= now() AS started,
-                  sh.end_at <= now() AS ended,
-                  sh.start_at - now() < make_interval(hours => %s) AS starts_soon
+                  sh.start_at <= clock_timestamp() AS started,
+                  sh.end_at <= clock_timestamp() AS ended,
+                  sh.start_at - clock_timestamp() < make_interval(hours => %s) AS starts_soon
            FROM signups su JOIN shifts sh ON sh.id = su.shift_id
            JOIN schools sc ON sc.id = sh.school_id
            WHERE su.id = %s""",
@@ -629,6 +649,8 @@ def create_request(signup_id):
             )
         except SwapConflict as error:
             flash(str(error), "error")
+        except TransactionRetriesExhausted:
+            abort(503, description="Concurrent updates prevented the request; please try again.")
         else:
             flash("Swap request sent to the other volunteer for consent.", "success")
             return redirect(url_for("swaps.index"))
@@ -768,6 +790,8 @@ def approve(request_id):
         result = coordinator_approve(request_id, g.user["id"])
     except SwapConflict as error:
         abort(409, description=str(error))
+    except TransactionRetriesExhausted:
+        abort(503, description="Concurrent updates prevented approval; please try again.")
     if result == "approved":
         flash("Swap approved and assignments exchanged.", "success")
     elif result == "unavailable":

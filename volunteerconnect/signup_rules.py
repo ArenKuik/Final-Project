@@ -145,12 +145,17 @@ def check_overlap(cur, volunteer_id, shift, exclude_signup_ids=()):
 
 
 def swap_eligibility_errors(cur, volunteer, shift, exclude_signup_ids):
-    """Keep swap approval fail-closed until shared validators are integrated."""
+    """Validate a destination while ignoring the assignments being exchanged."""
+    if not callable(check_travel_buffer) or not callable(check_signup_block):
+        raise SwapEligibilityUnavailable()
     errors = [
+        check_shift_open(shift),
         check_clearance(cur, volunteer, shift),
         check_overlap(cur, volunteer["id"], shift, exclude_signup_ids),
+        check_signup_block(cur, volunteer["id"]),
+        check_travel_buffer(cur, volunteer["id"], shift, exclude_signup_ids),
     ]
-    raise SwapEligibilityUnavailable(error for error in errors if error)
+    return [error for error in errors if error]
 
 
 def check_signup_block(cur, volunteer_id):
@@ -253,7 +258,7 @@ def reverse_block_if_below_threshold(cur, volunteer_id):
         )
 
 
-def check_travel_buffer(cur, volunteer_id, shift):
+def check_travel_buffer(cur, volunteer_id, shift, exclude_signup_ids=()):
     """Rule 4: different-school shifts need the configured travel gap."""
     buffer_minutes = current_app.config["TRAVEL_BUFFER_MINUTES"]
     cur.execute(
@@ -265,6 +270,7 @@ def check_travel_buffer(cur, volunteer_id, shift):
            JOIN schools s ON s.id = other.school_id
            WHERE su.volunteer_id = %s
              AND su.status IN ('confirmed', 'waitlisted')
+             AND NOT (su.id = ANY(%s))
              AND other.status <> 'cancelled'
              AND other.school_id <> %s
              AND other.id <> %s
@@ -276,7 +282,7 @@ def check_travel_buffer(cur, volunteer_id, shift):
                   AND other.start_at < %s + make_interval(mins => %s))
              )
            LIMIT 1""",
-        (volunteer_id, shift["school_id"], shift["id"],
+        (volunteer_id, list(exclude_signup_ids), shift["school_id"], shift["id"],
          shift["start_at"], shift["start_at"], buffer_minutes,
          shift["end_at"], shift["end_at"], buffer_minutes),
     )

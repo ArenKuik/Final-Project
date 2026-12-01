@@ -1,9 +1,10 @@
 """Volunteer swap requests and coordinator approval."""
 import threading
 
+import psycopg
 import pytest
 
-from volunteerconnect import create_app
+from volunteerconnect import attendance_rules, create_app, db
 from tests.helpers import (
     coordinator_id,
     login_as,
@@ -103,6 +104,18 @@ def test_only_bound_target_owner_can_accept_or_decline(client):
     assert one("SELECT status FROM swap_requests WHERE id = %s", (request["id"],))["status"] == "pending_coordinator"
 
 
+def test_unbound_recipient_cannot_be_staled_by_an_unrelated_volunteer(client):
+    requester, _, source, target, _, _ = new_swap_pair()
+    request = create_pending_request(client, requester, source, target)
+    run_sql("UPDATE swap_requests SET to_signup_id = NULL WHERE id = %s", (request["id"],))
+    outsider = make_user("volunteer")
+    login_as(client, outsider["id"])
+
+    assert client.post(f"/swaps/{request['id']}/accept").status_code == 403
+    assert one("SELECT status FROM swap_requests WHERE id = %s",
+               (request["id"],))["status"] == "pending_recipient"
+
+
 def test_volunteer_cannot_start_request_from_another_volunteers_signup(client):
     requester, recipient, source, target, _, _ = new_swap_pair()
 
@@ -110,6 +123,116 @@ def test_volunteer_cannot_start_request_from_another_volunteers_signup(client):
     response = client.get(f"/swaps/request/{source['id']}")
 
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize("restriction", ["inactive", "missing", "expires_before_shift"])
+def test_target_options_hide_assignments_without_required_clearance(client, restriction):
+    requester, recipient, source, target, _, shift_b = new_swap_pair()
+    if restriction == "inactive":
+        run_sql("DELETE FROM clearances WHERE volunteer_id = %s", (requester["id"],))
+    elif restriction == "missing":
+        run_sql("UPDATE schools SET required_clearances = %s WHERE id = %s",
+                (["tb_test", "background_check"], shift_b["school_id"]))
+    else:
+        run_sql(
+            """UPDATE clearances SET expires_on = (now() AT TIME ZONE 'America/Los_Angeles')::date + 1
+               WHERE volunteer_id = %s""",
+            (requester["id"],),
+        )
+
+    login_as(client, requester["id"])
+    response = client.get(f"/swaps/request/{source['id']}")
+
+    assert response.status_code == 200
+    assert b"Swap Recipient" not in response.data
+    assert recipient["email"].encode() not in response.data
+    assert client.post(f"/swaps/request/{source['id']}",
+                       data={"target_signup_id": str(target["id"])}).status_code == 200
+    assert one("SELECT count(*) AS n FROM swap_requests WHERE from_signup_id = %s",
+               (source["id"],))["n"] == 0
+
+
+def test_teacher_cannot_mark_assignment_moved_to_another_school(client, monkeypatch):
+    requester, _, source, _, shift_a, shift_b = new_swap_pair()
+    run_sql(
+        "UPDATE shifts SET start_at = now() - interval '1 hour' WHERE id = ANY(%s)",
+        ([shift_a["id"], shift_b["id"]],),
+    )
+    teacher = make_user("teacher", school_id=shift_a["school_id"])
+    original_mark = attendance_rules.mark
+
+    def move_before_mark(cur, signup_id, outcome, **kwargs):
+        run_sql("UPDATE signups SET shift_id = %s WHERE id = %s",
+                (shift_b["id"], signup_id))
+        return original_mark(cur, signup_id, outcome, **kwargs)
+
+    monkeypatch.setattr(attendance_rules, "mark", move_before_mark)
+    login_as(client, teacher["id"])
+    response = client.post(f"/signups/{source['id']}/attendance", data={"outcome": "no_show"})
+
+    assert response.status_code == 403
+    assert one("SELECT status FROM signups WHERE id = %s", (source["id"],))["status"] == "confirmed"
+    assert one("SELECT count(*) AS n FROM strikes WHERE volunteer_id = %s",
+               (requester["id"],))["n"] == 0
+
+
+def test_request_rejects_assignment_moved_before_shift_lock(app, monkeypatch):
+    requester, _, source, target, _, _ = new_swap_pair()
+    destination = make_shift(make_school(required=["tb_test"])["id"])
+    original_lock = swaps._lock_ids
+    moved = []
+
+    def move_before_lock(cur, table, ids):
+        if table == "shifts" and not moved:
+            run_sql("UPDATE signups SET shift_id = %s WHERE id = %s",
+                    (destination["id"], source["id"]))
+            moved.append(True)
+        return original_lock(cur, table, ids)
+
+    monkeypatch.setattr(swaps, "_lock_ids", move_before_lock)
+    with app.app_context(), pytest.raises(swaps.SwapConflict, match="assignment changed"):
+        swaps.create_swap_request(source["id"], target["id"], requester["id"])
+    assert one("SELECT count(*) AS n FROM swap_requests WHERE from_signup_id = %s",
+               (source["id"],))["n"] == 0
+    assert one("SELECT count(*) AS n FROM swap_request_assignments WHERE signup_id = ANY(%s)",
+               ([source["id"], target["id"]],))["n"] == 0
+
+
+@pytest.mark.parametrize("action", ["create", "accept", "approve"])
+def test_swap_cutoff_uses_wall_clock_after_locks(app, client, monkeypatch, action):
+    requester, recipient, source, target, shift_a, _ = new_swap_pair()
+    request = None
+    if action != "create":
+        request = create_pending_request(client, requester, source, target)
+        if action == "approve":
+            assert accept_request(client, recipient, request).status_code == 302
+    original_lock = swaps._lock_ids
+    crossed = []
+
+    def cross_cutoff(cur, table, ids):
+        result = original_lock(cur, table, ids)
+        if table == "users" and not crossed:
+            cur.execute(
+                """UPDATE shifts SET start_at = now() + (clock_timestamp() - now()) / 2
+                   WHERE id = %s RETURNING start_at > now() AS after_transaction_start,
+                   start_at < clock_timestamp() AS already_started""",
+                (shift_a["id"],),
+            )
+            crossed.append(cur.fetchone())
+        return result
+
+    monkeypatch.setattr(swaps, "_lock_ids", cross_cutoff)
+    with app.app_context():
+        if action == "create":
+            with pytest.raises(swaps.SwapConflict, match="future shifts"):
+                swaps.create_swap_request(source["id"], target["id"], requester["id"])
+        elif action == "accept":
+            assert swaps._respond(request["id"], recipient["id"], "accept") == "stale"
+        else:
+            assert swaps.coordinator_approve(request["id"], coordinator_id()) == "stale"
+
+    assert crossed == [{"after_transaction_start": True, "already_started": True}]
+    assert one("SELECT shift_id FROM signups WHERE id = %s", (source["id"],))["shift_id"] == shift_a["id"]
 
 
 def test_recipient_can_decline_and_withdraw_consent(client):
@@ -204,10 +327,11 @@ def test_coordinator_rejection_requires_reason_and_releases_assignments(client):
                (request["id"],))["n"] == 0
 
 
-def test_unavailable_validators_preserve_pending_request_and_reservations(client):
+def test_unavailable_validators_preserve_pending_request_and_reservations(client, monkeypatch):
     requester, recipient, source, target, shift_a, shift_b = new_swap_pair()
     request = create_pending_request(client, requester, source, target)
     accept_request(client, recipient, request)
+    monkeypatch.setattr(swaps.rules, "check_travel_buffer", None)
     login_as(client, coordinator_id())
 
     response = client.post(f"/swaps/{request['id']}/coordinator/approve")
@@ -223,7 +347,7 @@ def test_unavailable_validators_preserve_pending_request_and_reservations(client
                (request["id"],))["n"] == 2
 
 
-def test_approval_exchange_preserves_capacity_status_and_signup_history(client, monkeypatch):
+def test_approval_exchange_preserves_capacity_status_and_signup_history(client):
     requester, recipient, source, target, shift_a, shift_b = new_swap_pair()
     waitlist_a = make_signup(source["shift_id"], make_user("volunteer")["id"],
                              status="waitlisted")
@@ -241,7 +365,6 @@ def test_approval_exchange_preserves_capacity_status_and_signup_history(client, 
            WHERE id = ANY(%s) ORDER BY id""",
         ([waitlist_a["id"], waitlist_b["id"]],),
     )
-    monkeypatch.setattr(swaps.rules, "swap_eligibility_errors", lambda *args: [])
     login_as(client, coordinator_id())
 
     response = client.post(f"/swaps/{request['id']}/coordinator/approve")
@@ -272,6 +395,62 @@ def test_approval_exchange_preserves_capacity_status_and_signup_history(client, 
             "SELECT count(*) AS n FROM signups WHERE shift_id = %s AND status = 'confirmed'",
             (shift["id"],),
         )["n"] == 1
+
+
+@pytest.mark.parametrize("side", ["requester", "recipient"])
+@pytest.mark.parametrize("restriction", ["block", "clearance", "overlap", "travel"])
+def test_approval_rechecks_real_eligibility_for_both_volunteers(client, side, restriction):
+    requester, recipient, source, target, shift_a, shift_b = new_swap_pair()
+    request = create_pending_request(client, requester, source, target)
+    assert accept_request(client, recipient, request).status_code == 302
+    volunteer = requester if side == "requester" else recipient
+    destination = shift_b if side == "requester" else shift_a
+
+    if restriction == "block":
+        run_sql("UPDATE users SET blocked_until = clock_timestamp() + interval '1 day' WHERE id = %s",
+                (volunteer["id"],))
+    elif restriction == "clearance":
+        run_sql("DELETE FROM clearances WHERE volunteer_id = %s", (volunteer["id"],))
+    else:
+        other = make_shift(make_school(required=["tb_test"])["id"])
+        if restriction == "overlap":
+            run_sql(
+                """UPDATE shifts extra SET start_at = destination.start_at, end_at = destination.end_at
+                   FROM shifts destination WHERE extra.id = %s AND destination.id = %s""",
+                (other["id"], destination["id"]),
+            )
+        else:
+            run_sql(
+                """UPDATE shifts extra SET start_at = destination.end_at + interval '15 minutes',
+                   end_at = destination.end_at + interval '45 minutes'
+                   FROM shifts destination WHERE extra.id = %s AND destination.id = %s""",
+                (other["id"], destination["id"]),
+            )
+        make_signup(other["id"], volunteer["id"])
+
+    login_as(client, coordinator_id())
+    response = client.post(f"/swaps/{request['id']}/coordinator/approve")
+
+    assert response.status_code == 302
+    assert one("SELECT status FROM swap_requests WHERE id = %s", (request["id"],))["status"] == "stale"
+    assert one("SELECT shift_id FROM signups WHERE id = %s", (source["id"],))["shift_id"] == shift_a["id"]
+    assert one("SELECT shift_id FROM signups WHERE id = %s", (target["id"],))["shift_id"] == shift_b["id"]
+    assert one("SELECT count(*) AS n FROM swap_request_assignments WHERE request_id = %s",
+               (request["id"],))["n"] == 0
+
+
+def test_approval_rejects_destination_already_over_capacity(client):
+    requester, recipient, source, target, shift_a, shift_b = new_swap_pair()
+    request = create_pending_request(client, requester, source, target)
+    assert accept_request(client, recipient, request).status_code == 302
+    for _ in range(2):
+        make_signup(shift_b["id"], make_user("volunteer")["id"])
+    login_as(client, coordinator_id())
+
+    assert client.post(f"/swaps/{request['id']}/coordinator/approve").status_code == 302
+    assert one("SELECT status FROM swap_requests WHERE id = %s", (request["id"],))["status"] == "stale"
+    assert one("SELECT shift_id FROM signups WHERE id = %s", (source["id"],))["shift_id"] == shift_a["id"]
+    assert one("SELECT shift_id FROM signups WHERE id = %s", (target["id"],))["shift_id"] == shift_b["id"]
 
 
 def test_historical_cancelled_destination_signup_is_not_reactivated(client):
@@ -462,8 +641,6 @@ def test_failed_exchange_rolls_back_both_signup_updates(app, client, monkeypatch
     requester, recipient, source, target, shift_a, shift_b = new_swap_pair()
     request = create_pending_request(client, requester, source, target)
     accept_request(client, recipient, request)
-    monkeypatch.setattr(swaps.rules, "swap_eligibility_errors", lambda *args: [])
-
     def fail_release(cur, request_id):
         raise RuntimeError("forced rollback")
 
@@ -481,12 +658,103 @@ def test_failed_exchange_rolls_back_both_signup_updates(app, client, monkeypatch
     )["n"] == 2
 
 
-def test_concurrent_cancellation_and_approval_leave_one_consistent_outcome(
-        app, client, monkeypatch):
+@pytest.mark.parametrize("operation", ["create", "approve"])
+def test_swap_transaction_retries_a_deadlock(app, client, monkeypatch, operation):
+    requester, recipient, source, target, _, _ = new_swap_pair()
+    request = None
+    if operation == "approve":
+        request = create_pending_request(client, requester, source, target)
+        assert accept_request(client, recipient, request).status_code == 302
+    original_lock = swaps._lock_ids
+    attempts = []
+
+    def fail_once(cur, table, ids):
+        if table == "users":
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise psycopg.errors.DeadlockDetected("simulated deadlock")
+        return original_lock(cur, table, ids)
+
+    monkeypatch.setattr(swaps, "_lock_ids", fail_once)
+    monkeypatch.setattr(db.time, "sleep", lambda delay: None)
+    with app.app_context():
+        if operation == "create":
+            request_id = swaps.create_swap_request(source["id"], target["id"], requester["id"])
+            assert one("SELECT status FROM swap_requests WHERE id = %s",
+                       (request_id,))["status"] == "pending_recipient"
+        else:
+            assert swaps.coordinator_approve(request["id"], coordinator_id()) == "approved"
+    assert len(attempts) == 2
+
+
+def test_concurrent_attendance_and_approval_preserve_assignment_history(app, client, monkeypatch):
+    requester, recipient, source, target, shift_a, shift_b = new_swap_pair()
+    request = create_pending_request(client, requester, source, target)
+    assert accept_request(client, recipient, request).status_code == 302
+    run_sql("UPDATE shifts SET start_at = now() - interval '1 minute' WHERE id = %s",
+            (shift_a["id"],))
+    coordinator = coordinator_id()
+    attendance_locked = threading.Event()
+    approval_attempting = threading.Event()
+    results = []
+    errors = []
+    original_lock = swaps._lock_ids
+
+    def observe_approval_lock(cur, table, ids):
+        if table == "shifts":
+            approval_attempting.set()
+        return original_lock(cur, table, ids)
+
+    monkeypatch.setattr(swaps, "_lock_ids", observe_approval_lock)
+
+    def mark_attendance():
+        try:
+            with app.app_context():
+                with db.transaction() as cur:
+                    swaps.rules.lock_shift(cur, shift_a["id"])
+                    attendance_locked.set()
+                    if not approval_attempting.wait(timeout=5):
+                        raise TimeoutError("Approval did not attempt the shift lock")
+                    attendance_rules.mark(cur, source["id"], "no_show")
+                    swaps.mark_stale_for_signup(cur, source["id"])
+                results.append("marked")
+        except Exception as error:
+            errors.append(error)
+
+    def approve():
+        try:
+            with app.app_context():
+                if not attendance_locked.wait(timeout=5):
+                    raise TimeoutError("Attendance did not acquire the shift lock")
+                try:
+                    results.append(swaps.coordinator_approve(request["id"], coordinator))
+                except swaps.SwapConflict:
+                    results.append("conflict")
+        except Exception as error:
+            errors.append(error)
+
+    workers = [threading.Thread(target=mark_attendance), threading.Thread(target=approve)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=15)
+
+    assert all(not worker.is_alive() for worker in workers)
+    assert not errors
+    assert "marked" in results and any(result in ("stale", "conflict") for result in results)
+    assert one("SELECT status, shift_id FROM signups WHERE id = %s", (source["id"],)) == {
+        "status": "no_show", "shift_id": shift_a["id"]
+    }
+    assert one("SELECT shift_id FROM signups WHERE id = %s", (target["id"],))["shift_id"] == shift_b["id"]
+    assert one("SELECT status FROM swap_requests WHERE id = %s", (request["id"],))["status"] == "stale"
+    assert one("SELECT count(*) AS n FROM swap_request_assignments WHERE request_id = %s",
+               (request["id"],))["n"] == 0
+
+
+def test_concurrent_cancellation_and_approval_leave_one_consistent_outcome(app, client):
     requester, recipient, source, target, shift_a, shift_b = new_swap_pair()
     request = create_pending_request(client, requester, source, target)
     accept_request(client, recipient, request)
-    monkeypatch.setattr(swaps.rules, "swap_eligibility_errors", lambda *args: [])
     barrier = threading.Barrier(2)
     results = []
 
@@ -525,22 +793,29 @@ def test_concurrent_cancellation_and_approval_leave_one_consistent_outcome(
     current_request = one("SELECT status FROM swap_requests WHERE id = %s", (request["id"],))
     if current_request["status"] == "approved":
         assert current_source["shift_id"] == shift_b["id"]
-        assert current_source["status"] == "confirmed"
         assert ("approval", "approved") in results
-        assert ("cancel-refused", None) in results
+        if ("cancelled", "cancelled") in results:
+            assert current_source["status"] == "cancelled"
+        else:
+            assert ("cancel-refused", None) in results
+            assert current_source["status"] == "confirmed"
     else:
         assert current_request["status"] == "stale"
         assert current_source["shift_id"] == shift_a["id"]
         assert current_source["status"] == "cancelled"
         assert ("approval", "conflict") in results
         assert ("cancelled", "cancelled") in results
+    assert one("SELECT shift_id FROM signups WHERE id = %s", (target["id"],))["shift_id"] == (
+        shift_a["id"] if current_request["status"] == "approved" else shift_b["id"]
+    )
+    assert one("SELECT count(*) AS n FROM swap_request_assignments WHERE request_id = %s",
+               (request["id"],))["n"] == 0
 
 
-def test_simultaneous_approvals_apply_exchange_only_once(app, client, monkeypatch):
+def test_simultaneous_approvals_apply_exchange_only_once(app, client):
     requester, recipient, source, target, _, _ = new_swap_pair()
     request = create_pending_request(client, requester, source, target)
     accept_request(client, recipient, request)
-    monkeypatch.setattr(swaps.rules, "swap_eligibility_errors", lambda *args: [])
     barrier = threading.Barrier(2)
     results = []
 
