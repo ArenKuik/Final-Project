@@ -14,9 +14,10 @@ Locking, so that two requests at the same moment can't both succeed:
     can still deadlock on volunteer locks, so cancellation routes retry the
     whole transaction if PostgreSQL detects one.
 
-Phase 2 eligibility checks, including the strike block, live in
+Phase 2 eligibility checks, including travel and the strike block, live in
 eligibility_errors().
 """
+from flask import current_app
 from werkzeug.exceptions import NotFound
 
 from .volunteer_status import volunteer_statuses
@@ -204,6 +205,41 @@ def reverse_block_if_below_threshold(cur, volunteer_id):
         )
 
 
+def check_travel_buffer(cur, volunteer_id, shift):
+    """Rule 4: different-school shifts need the configured travel gap."""
+    buffer_minutes = current_app.config["TRAVEL_BUFFER_MINUTES"]
+    cur.execute(
+        """SELECT s.name AS school_name,
+                  to_char(other.start_at AT TIME ZONE 'America/Los_Angeles', 'Mon DD, HH24:MI') AS starts,
+                  to_char(other.end_at AT TIME ZONE 'America/Los_Angeles', 'HH24:MI') AS ends
+           FROM signups su
+           JOIN shifts other ON other.id = su.shift_id
+           JOIN schools s ON s.id = other.school_id
+           WHERE su.volunteer_id = %s
+             AND su.status IN ('confirmed', 'waitlisted')
+             AND other.status <> 'cancelled'
+             AND other.school_id <> %s
+             AND other.id <> %s
+             AND (
+                 (other.end_at <= %s
+                  AND other.end_at > %s - make_interval(mins => %s))
+                 OR
+                 (other.start_at >= %s
+                  AND other.start_at < %s + make_interval(mins => %s))
+             )
+           LIMIT 1""",
+        (volunteer_id, shift["school_id"], shift["id"],
+         shift["start_at"], shift["start_at"], buffer_minutes,
+         shift["end_at"], shift["end_at"], buffer_minutes),
+    )
+    clash = cur.fetchone()
+    if clash:
+        return (f"Insufficient travel time between shifts. Your shift at {clash['school_name']} "
+                f"({clash['starts']}–{clash['ends']}) requires at least {buffer_minutes} "
+                "minutes of travel time between shifts at different schools.")
+    return None
+
+
 def eligibility_errors(cur, volunteer, shift):
     """All the checks a volunteer must pass to hold a place on this shift.
     Used for both signing up and waitlist promotion."""
@@ -212,6 +248,7 @@ def eligibility_errors(cur, volunteer, shift):
         check_clearance(cur, volunteer, shift),
         check_overlap(cur, volunteer["id"], shift),
         check_signup_block(cur, volunteer["id"]),
+        check_travel_buffer(cur, volunteer["id"], shift),
     ]
     return [e for e in errors if e]
 
