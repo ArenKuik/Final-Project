@@ -191,6 +191,22 @@ def test_wrong_password_and_unknown_email_get_same_message(client):
         assert "user_id" not in sess
 
 
+def test_unknown_email_still_checks_a_password_hash(app, monkeypatch):
+    """An unknown email must do the same slow hash check as a real one, so
+    response time can't reveal which emails are registered."""
+    from volunteerconnect import auth
+
+    checked = []
+    def spy(stored_hash, password):
+        checked.append(stored_hash)
+        return False
+    monkeypatch.setattr(auth, "check_password_hash", spy)
+
+    with app.app_context():
+        assert auth.check_login(new_email(), "any-password") is None
+    assert checked == [auth._DUMMY_HASH]
+
+
 def test_logout_ends_session(client):
     email = new_email()
     register(client, email)
