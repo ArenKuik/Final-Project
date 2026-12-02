@@ -25,6 +25,21 @@ def _require_env(name):
     return value
 
 
+MIN_SECRET_KEY_LENGTH = 32
+
+
+def _secret_key():
+    """Return SECRET_KEY, refusing to start if it is too short to be safe.
+    (It signs the session cookie; a short key could be guessed.)"""
+    key = _require_env("SECRET_KEY")
+    if len(key) < MIN_SECRET_KEY_LENGTH:
+        raise RuntimeError(
+            f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters long. "
+            "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
+        )
+    return key
+
+
 def _travel_buffer_minutes():
     """Return the configured minimum travel time, defaulting to 30 minutes."""
     value = os.environ.get("TRAVEL_BUFFER_MINUTES", "30")
@@ -59,7 +74,7 @@ def create_app(test_config=None):
     # Must be set before the blueprints add their routes (see BigintConverter).
     app.url_map.converters["int"] = BigintConverter
     app.config.update(
-        SECRET_KEY=_require_env("SECRET_KEY"),
+        SECRET_KEY=_secret_key(),
         DATABASE_URL=_require_env("DATABASE_URL"),
         TRAVEL_BUFFER_MINUTES=_travel_buffer_minutes(),
         DEBUG=os.environ.get("FLASK_DEBUG", "0") == "1",

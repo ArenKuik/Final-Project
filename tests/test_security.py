@@ -63,3 +63,16 @@ def test_unexpected_error_gets_friendly_500(app, client, monkeypatch):
     assert resp.status_code == 500
     assert b"Something went wrong" in resp.data
     assert b"secret internal detail" not in resp.data
+
+
+# ---------- startup checks ----------
+
+def test_refuses_to_start_with_short_secret_key(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "x" * 31)
+    with pytest.raises(RuntimeError, match="at least 32 characters"):
+        create_app({"TESTING": True})
+
+
+def test_starts_with_32_character_secret_key(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "x" * 32)
+    assert create_app({"TESTING": True}).config["SECRET_KEY"] == "x" * 32
