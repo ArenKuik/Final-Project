@@ -194,6 +194,15 @@ def test_login_session_expires_after_8_hours(app, client):
     expires = parsedate_to_datetime(cookie.split("Expires=")[1].split(";")[0])
     assert abs(expires - datetime.now(timezone.utc) - timedelta(hours=8)) < timedelta(minutes=1)
 
+    # The limit counts from login: later requests don't re-send the cookie
+    # with a fresh expiry. (The first page may store a CSRF token, which
+    # does save the session once, so check the request after it.)
+    assert app.config["SESSION_REFRESH_EACH_REQUEST"] is False
+    client.get("/dashboard")
+    later = client.get("/dashboard")
+    assert later.status_code == 200
+    assert not any(h.startswith("session=") for h in later.headers.getlist("Set-Cookie"))
+
 
 def test_wrong_password_and_unknown_email_get_same_message(client):
     email = new_email()

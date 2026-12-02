@@ -118,10 +118,11 @@ def test_teacher_pages_never_show_volunteer_emails(client, cleanup_test_data):
         assert resp.status_code == 200, url
         pages[url] = resp.data
         for v in (named, unnamed):
-            assert v["email"].encode() not in resp.data, f"{url} shows an email"
+            # Neither the email nor the part before "@" (which contains no "@").
+            assert v["email"].split("@")[0].encode() not in resp.data, f"{url} shows an email"
 
-    # The names are shown instead; with no display name, the part before "@".
-    unnamed_name = unnamed["email"].split("@")[0].encode()
+    # The names are shown instead; with no display name, "Volunteer #<id>".
+    unnamed_name = f"Volunteer #{unnamed['id']}".encode()
     for url in [f"/shifts/{past['id']}", f"/shifts/{future['id']}", "/reports"]:
         assert b"Vera Helper" in pages[url] and unnamed_name in pages[url], url
     assert b"Vera Helper" in pages[f"/hours/{named['id']}"]

@@ -86,6 +86,11 @@ def create_app(test_config=None):
         # Logins expire after 8 hours (login() marks the session permanent,
         # which is what makes Flask apply this lifetime to the cookie).
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+        # By default Flask re-sends the session cookie on every request with a
+        # fresh 8-hour expiry, so an active (or stolen) session never expires.
+        # False: the cookie is only re-sent when the session changes, so the
+        # 8 hours count from login, not from the last click.
+        SESSION_REFRESH_EACH_REQUEST=False,
     )
     if test_config:
         app.config.update(test_config)

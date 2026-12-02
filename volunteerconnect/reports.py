@@ -82,7 +82,7 @@ def hours_by_volunteer(school_id=None):
     With a school: only volunteers who have had a sign-up there, counting
     only that school's shifts."""
     return query(
-        """SELECT u.id, u.email, u.display_name,
+        """SELECT u.id, u.id AS volunteer_id, u.email, u.display_name,
                   -- rule 9: only 'present' sign-ups count
                   round(COALESCE(sum(EXTRACT(EPOCH FROM sh.end_at - sh.start_at) / 3600)
                                  FILTER (WHERE su.status = 'present'), 0)::numeric, 2) AS hours,
@@ -228,7 +228,7 @@ def volunteer_hours(volunteer_id):
         if not volunteer_had_shift_at(volunteer_id, school_id):
             abort(403)
 
-    volunteer = query("SELECT id, email, display_name FROM users "
+    volunteer = query("SELECT id, id AS volunteer_id, email, display_name FROM users "
                       "WHERE id = %s AND role = 'volunteer'",
                       (volunteer_id,), one=True)
     if volunteer is None:

@@ -1584,10 +1584,10 @@ def test_teacher_sees_own_school_signups_read_only(client, school):
     login_as(client, make_user("teacher", school_id=school["id"])["id"])
     page = client.get(f"/shifts/{shift['id']}")
     assert page.status_code == 200
-    # Names (the part of the email before "@", as no display name is set), never emails.
+    # "Volunteer #<id>" (no display name is set), never the email or its prefix.
     for v in (holder, waiter):
-        assert v["email"].split("@")[0].encode() in page.data
-        assert v["email"].encode() not in page.data
+        assert f"Volunteer #{v['id']}".encode() in page.data
+        assert v["email"].split("@")[0].encode() not in page.data
     assert b"/remove" not in page.data  # read-only
 
 

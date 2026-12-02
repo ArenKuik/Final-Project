@@ -181,7 +181,8 @@ def render_shift_detail(shift_id, status=200):
         abort(403)
 
     signups = query(
-        """SELECT su.id, su.status, su.created_at, u.email, u.display_name
+        """SELECT su.id, su.status, su.created_at,
+                  u.id AS volunteer_id, u.email, u.display_name
            FROM signups su JOIN users u ON u.id = su.volunteer_id
            WHERE su.shift_id = %s AND su.status <> 'cancelled'
            ORDER BY su.created_at, su.id""",
