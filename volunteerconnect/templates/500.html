@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Something went wrong | VolunteerConnect{% endblock %}
+{% block content %}
+<section class="section-space">
+  <div class="form-card">
+    <h1>Something went wrong</h1>
+    <p>Sorry, we couldn't finish that. Please try again in a moment.</p>
+    <a class="button button-primary" href="{{ url_for('main.dashboard') if current_user else url_for('main.home') }}">Go back</a>
+  </div>
+</section>
+{% endblock %}

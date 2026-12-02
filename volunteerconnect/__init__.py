@@ -10,6 +10,7 @@ from datetime import timedelta
 from dotenv import load_dotenv
 from flask import Flask, g, render_template
 from flask_wtf.csrf import CSRFProtect
+from werkzeug.routing import IntegerConverter
 
 from . import db
 
@@ -36,12 +37,27 @@ def _travel_buffer_minutes():
     return minutes
 
 
+# The largest id a PostgreSQL bigint column can hold.
+BIGINT_MAX = 2**63 - 1
+
+
+class BigintConverter(IntegerConverter):
+    """Used for every <int:...> in a route. An id too big for a bigint doesn't
+    match the URL, so it gets a 404 instead of a database error (500)."""
+
+    def __init__(self, map, *args, **kwargs):
+        kwargs.setdefault("max", BIGINT_MAX)
+        super().__init__(map, *args, **kwargs)
+
+
 def create_app(test_config=None):
     # Locally, read variables from .env. On Cloud Run there is no .env file,
     # and the variables come from the service configuration instead.
     load_dotenv()
 
     app = Flask(__name__)
+    # Must be set before the blueprints add their routes (see BigintConverter).
+    app.url_map.converters["int"] = BigintConverter
     app.config.update(
         SECRET_KEY=_require_env("SECRET_KEY"),
         DATABASE_URL=_require_env("DATABASE_URL"),
@@ -113,6 +129,15 @@ def create_app(test_config=None):
     @app.errorhandler(403)
     def forbidden(error):
         return render_template("403.html"), 403
+
+    @app.errorhandler(404)
+    def not_found(error):
+        return render_template("404.html"), 404
+
+    @app.errorhandler(500)
+    def server_error(error):
+        # Shown for any unexpected error. The details go to the log, never the page.
+        return render_template("500.html"), 500
 
     @app.errorhandler(409)
     def conflict(error):
