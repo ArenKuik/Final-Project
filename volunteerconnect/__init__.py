@@ -98,6 +98,18 @@ def create_app(test_config=None):
         """3.50 -> "3.5", 2.00 -> "2", 0.25 -> "0.25"."""
         return f"{float(value or 0):.2f}".rstrip("0").rstrip(".")
 
+    @app.after_request
+    def add_security_headers(response):
+        # Don't let other sites show our pages in a frame (clickjacking).
+        # X-Frame-Options is for older browsers; frame-ancestors for newer ones.
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        # Browsers must trust our Content-Type instead of guessing it.
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        # Send the full URL as Referer only to our own site.
+        response.headers["Referrer-Policy"] = "same-origin"
+        return response
+
     @app.errorhandler(403)
     def forbidden(error):
         return render_template("403.html"), 403
