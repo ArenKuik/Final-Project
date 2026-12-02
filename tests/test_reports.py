@@ -185,7 +185,8 @@ def test_teacher_cannot_see_hours_at_another_school(client, school):
     assert report.status_code == 200
     assert school_b["name"].encode() not in report.data
     assert only_b["email"].encode() not in report.data
-    assert row_hours(report.data, both["email"]) == "1.5"
+    # Teachers see a name (here the part of the email before "@"), not the email.
+    assert row_hours(report.data, both["email"].split("@")[0]) == "1.5"
     assert row_hours(report.data, school["name"]) == "1.5"
 
 

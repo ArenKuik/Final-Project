@@ -15,6 +15,7 @@ from flask import Blueprint, abort, g, render_template, request
 
 from .db import query
 from .decorators import role_required
+from .volunteer_names import name_volunteers
 
 bp = Blueprint("reports", __name__)
 
@@ -81,7 +82,7 @@ def hours_by_volunteer(school_id=None):
     With a school: only volunteers who have had a sign-up there, counting
     only that school's shifts."""
     return query(
-        """SELECT u.id, u.email,
+        """SELECT u.id, u.email, u.display_name,
                   -- rule 9: only 'present' sign-ups count
                   round(COALESCE(sum(EXTRACT(EPOCH FROM sh.end_at - sh.start_at) / 3600)
                                  FILTER (WHERE su.status = 'present'), 0)::numeric, 2) AS hours,
@@ -91,7 +92,7 @@ def hours_by_volunteer(school_id=None):
            LEFT JOIN shifts sh ON sh.id = su.shift_id
            WHERE u.role = 'volunteer'
              AND (%(school)s::bigint IS NULL OR sh.school_id = %(school)s)
-           GROUP BY u.id, u.email
+           GROUP BY u.id, u.email, u.display_name
            ORDER BY hours DESC, u.email""",
         {"school": school_id},
     )
@@ -227,10 +228,13 @@ def volunteer_hours(volunteer_id):
         if not volunteer_had_shift_at(volunteer_id, school_id):
             abort(403)
 
-    volunteer = query("SELECT id, email FROM users WHERE id = %s AND role = 'volunteer'",
+    volunteer = query("SELECT id, email, display_name FROM users "
+                      "WHERE id = %s AND role = 'volunteer'",
                       (volunteer_id,), one=True)
     if volunteer is None:
         abort(404)
+    # Teachers see the name, never the email (see volunteer_names.py).
+    name_volunteers([volunteer])
     return render_template("reports/volunteer_hours.html", volunteer=volunteer,
                            shifts=present_shifts(volunteer_id, school_id),
                            total=total_hours(volunteer_id, school_id))
@@ -243,7 +247,7 @@ def index():
     school_id = g.user["school_id"] if g.user["role"] == "teacher" else None
     return render_template("reports/index.html",
                            schools=hours_by_school(school_id),
-                           volunteers=hours_by_volunteer(school_id),
+                           volunteers=name_volunteers(hours_by_volunteer(school_id)),
                            total=total_hours(school_id=school_id))
 
 
