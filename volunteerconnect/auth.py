@@ -122,6 +122,8 @@ def login():
             # remember only the user's id.
             session.clear()
             session["user_id"] = result
+            # Expire the login after PERMANENT_SESSION_LIFETIME (8 hours).
+            session.permanent = True
             return redirect(url_for("main.dashboard"))
 
     return render_template("login.html", form=form)
@@ -157,7 +159,11 @@ def check_login(email, password):
         cur.execute("SELECT id, password_hash FROM users WHERE email = %s", (email,))
         user = cur.fetchone()
         stored_hash = user["password_hash"] if user else _DUMMY_HASH
-        if user and check_password_hash(stored_hash, password):
+        # Always check the password first, even for an unknown email, so both
+        # cases take the same time. (Writing `user and check_password_hash(...)`
+        # would skip the slow check for unknown emails and reveal them by timing.)
+        password_ok = check_password_hash(stored_hash, password)
+        if user and password_ok:
             cur.execute("DELETE FROM login_attempts WHERE email = %s", (email,))  # reset the count
             return user["id"]
 

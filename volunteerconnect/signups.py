@@ -16,6 +16,7 @@ from .db import (
 )
 from .decorators import role_required
 from .forms import ActionForm
+from .volunteer_names import name_volunteers
 
 bp = Blueprint("signups", __name__)
 
@@ -180,12 +181,15 @@ def render_shift_detail(shift_id, status=200):
         abort(403)
 
     signups = query(
-        """SELECT su.id, su.status, su.created_at, u.email
+        """SELECT su.id, su.status, su.created_at,
+                  u.id AS volunteer_id, u.email, u.display_name
            FROM signups su JOIN users u ON u.id = su.volunteer_id
            WHERE su.shift_id = %s AND su.status <> 'cancelled'
            ORDER BY su.created_at, su.id""",
         (shift_id,),
     )
+    # Teachers see names, never emails (see volunteer_names.py).
+    name_volunteers(signups)
     confirmed = [s for s in signups if s["status"] != "waitlisted"]
     waitlist = [s for s in signups if s["status"] == "waitlisted"]
     # Attendance is open from the start until the coordinator closes the shift (rule 10).
