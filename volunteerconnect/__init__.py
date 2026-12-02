@@ -5,6 +5,7 @@ variables, turns on CSRF protection, makes sure the database schema exists,
 seeds the coordinator, and registers the routes.
 """
 import os
+from datetime import timedelta
 
 from dotenv import load_dotenv
 from flask import Flask, g, render_template
@@ -51,6 +52,9 @@ def create_app(test_config=None):
         SESSION_COOKIE_SECURE=True,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
+        # Logins expire after 8 hours (login() marks the session permanent,
+        # which is what makes Flask apply this lifetime to the cookie).
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
     )
     if test_config:
         app.config.update(test_config)

@@ -122,6 +122,8 @@ def login():
             # remember only the user's id.
             session.clear()
             session["user_id"] = result
+            # Expire the login after PERMANENT_SESSION_LIFETIME (8 hours).
+            session.permanent = True
             return redirect(url_for("main.dashboard"))
 
     return render_template("login.html", form=form)
