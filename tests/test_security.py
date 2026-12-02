@@ -1,5 +1,7 @@
 """Fixes from the AI security review: headers, error pages, startup checks,
 deployment settings, and what teachers can see about volunteers."""
+from pathlib import Path
+
 import pytest
 
 from tests.helpers import coordinator_id, login_as
@@ -76,3 +78,11 @@ def test_refuses_to_start_with_short_secret_key(monkeypatch):
 def test_starts_with_32_character_secret_key(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "x" * 32)
     assert create_app({"TESTING": True}).config["SECRET_KEY"] == "x" * 32
+
+
+# ---------- deployment ----------
+
+def test_procfile_runs_gunicorn_with_limits():
+    # 2 workers x 4 threads, and a stuck request is killed after 30 seconds.
+    procfile = (Path(__file__).resolve().parent.parent / "Procfile").read_text().strip()
+    assert procfile == "web: gunicorn --bind :$PORT --workers 2 --threads 4 --timeout 30 app:app"
