@@ -6,6 +6,8 @@ fixture deletes them after each test, even if the test fails.
 """
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 import pytest
 
@@ -175,7 +177,31 @@ def test_login_with_right_password(client):
     assert email.encode() in page.data
     assert b"Volunteer" in page.data
     with client.session_transaction() as sess:
-        assert list(sess.keys()) == ["user_id"]
+        # Only the user's id (plus Flask's "permanent" flag) is stored.
+        assert set(sess.keys()) == {"user_id", "_permanent"}
+
+
+def test_login_session_expires_after_8_hours(app, client):
+    email = new_email()
+    register(client, email)
+    resp = login(client, email)
+
+    assert app.config["PERMANENT_SESSION_LIFETIME"] == timedelta(hours=8)
+    with client.session_transaction() as sess:
+        assert sess.permanent
+    # The cookie carries an expiry date about 8 hours from now.
+    cookie = next(h for h in resp.headers.getlist("Set-Cookie") if h.startswith("session="))
+    expires = parsedate_to_datetime(cookie.split("Expires=")[1].split(";")[0])
+    assert abs(expires - datetime.now(timezone.utc) - timedelta(hours=8)) < timedelta(minutes=1)
+
+    # The limit counts from login: later requests don't re-send the cookie
+    # with a fresh expiry. (The first page may store a CSRF token, which
+    # does save the session once, so check the request after it.)
+    assert app.config["SESSION_REFRESH_EACH_REQUEST"] is False
+    client.get("/dashboard")
+    later = client.get("/dashboard")
+    assert later.status_code == 200
+    assert not any(h.startswith("session=") for h in later.headers.getlist("Set-Cookie"))
 
 
 def test_wrong_password_and_unknown_email_get_same_message(client):
@@ -189,6 +215,22 @@ def test_wrong_password_and_unknown_email_get_same_message(client):
         assert b"Invalid email or password." in resp.data
     with client.session_transaction() as sess:
         assert "user_id" not in sess
+
+
+def test_unknown_email_still_checks_a_password_hash(app, monkeypatch):
+    """An unknown email must do the same slow hash check as a real one, so
+    response time can't reveal which emails are registered."""
+    from volunteerconnect import auth
+
+    checked = []
+    def spy(stored_hash, password):
+        checked.append(stored_hash)
+        return False
+    monkeypatch.setattr(auth, "check_password_hash", spy)
+
+    with app.app_context():
+        assert auth.check_login(new_email(), "any-password") is None
+    assert checked == [auth._DUMMY_HASH]
 
 
 def test_logout_ends_session(client):

@@ -1347,6 +1347,9 @@ h1 span {
   margin: 0 0 8px;
   color: var(--navy);
   font-size: 1.75rem;
+  /* The big homepage h1 uses tight letter spacing; at this smaller size
+     it squeezes the words together, so use normal spacing here. */
+  letter-spacing: normal;
   line-height: 1.2;
 }
 

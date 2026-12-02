@@ -34,7 +34,7 @@
           <tbody>
             {% for v in volunteers %}
               <tr>
-                <td><a href="{{ url_for('reports.volunteer_hours', volunteer_id=v.id) }}">{{ v.email }}</a></td>
+                <td><a href="{{ url_for('reports.volunteer_hours', volunteer_id=v.id) }}">{{ v.name }}</a></td>
                 <td class="num">{{ v.shifts }}</td>
                 <td class="num">{{ v.hours|hours }}</td>
               </tr>

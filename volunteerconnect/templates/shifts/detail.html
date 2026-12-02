@@ -41,7 +41,7 @@
         <tbody>
           {% for s in confirmed %}
             <tr>
-              <td>{{ s.email }}</td>
+              <td>{{ s.name }}</td>
               <td><span class="status-badge signup-{{ s.status }}">{{ s.status.replace("_", " ")|capitalize }}</span></td>
               {% if can_mark %}
                 <td class="row-actions">{{ mark_button(s, "present", "Present") }}{{ mark_button(s, "no_show", "No-show") }}</td>
@@ -85,7 +85,7 @@
           {% for s in waitlist %}
             <tr>
               <td>{{ loop.index }}</td>
-              <td>{{ s.email }}</td>
+              <td>{{ s.name }}</td>
               <td>{{ s.created_at.strftime("%b %d %H:%M") }}</td>
               {% if current_user.role == "coordinator" %}<td>{{ remove_button(s) }}</td>{% endif %}
             </tr>
