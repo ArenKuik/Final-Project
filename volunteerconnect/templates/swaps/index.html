@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Swap requests | VolunteerConnect{% endblock %}
+{% block content %}
+<section class="section-space">
+  <div class="page-width">
+    <div class="page-heading">
+      <h1>Swap requests</h1>
+      <a class="button button-outline" href="{{ url_for('signups.my_signups') }}">My sign-ups</a>
+    </div>
+    <form method="post" action="{{ url_for('swaps.cleanup') }}">
+      {{ action_form.hidden_tag() }}
+      <button class="button button-small button-outline" type="submit">Clean up stale requests</button>
+    </form>
+    {% if requests %}
+      <div class="swap-list">
+        {% for item in requests %}
+          {% set incoming = item.recipient_id == current_user.id %}
+          <article class="swap-card">
+            <p class="swap-status">Status: {{ item.status.replace("_", " ")|capitalize }}</p>
+            <p>
+              <strong>{{ item.requester_name or "Volunteer" }}</strong>
+              requests an exchange with <strong>{{ item.recipient_name or "Volunteer" }}</strong>.
+            </p>
+            <dl class="detail-list">
+              <dt>Requester shift</dt>
+              <dd>{{ item.source_school }} — {{ item.source_activity or "Shift" }},
+                  {{ item.source_start.strftime("%a %b %d, %Y %H:%M") }}</dd>
+              <dt>Recipient shift</dt>
+              <dd>{{ item.target_school }} — {{ item.target_activity or "Shift" }},
+                  {{ item.target_start.strftime("%a %b %d, %Y %H:%M") }}</dd>
+            </dl>
+            {% if item.rejection_reason %}
+              <p class="swap-rejection"><strong>Coordinator's reason:</strong> {{ item.rejection_reason }}</p>
+            {% endif %}
+            {% if incoming and item.status == "pending_recipient" %}
+              <div class="swap-actions">
+                <form method="post" action="{{ url_for('swaps.accept', request_id=item.id) }}">
+                  {{ action_form.hidden_tag() }}
+                  <button class="button button-small button-primary" type="submit">Accept</button>
+                </form>
+                <form method="post" action="{{ url_for('swaps.decline', request_id=item.id) }}">
+                  {{ action_form.hidden_tag() }}
+                  <button class="button button-small button-outline" type="submit">Decline</button>
+                </form>
+              </div>
+            {% elif incoming and item.status == "pending_coordinator" %}
+              <form method="post" action="{{ url_for('swaps.withdraw_consent', request_id=item.id) }}">
+                {{ action_form.hidden_tag() }}
+                <button class="button button-small button-outline" type="submit">Withdraw consent</button>
+              </form>
+            {% endif %}
+            {% if not incoming and item.status in ("pending_recipient", "pending_coordinator") %}
+              <form method="post" action="{{ url_for('swaps.withdraw', request_id=item.id) }}">
+                {{ action_form.hidden_tag() }}
+                <button class="button button-small button-outline" type="submit">Withdraw request</button>
+              </form>
+            {% endif %}
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="swap-empty">You have no swap requests.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

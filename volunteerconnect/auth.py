@@ -7,6 +7,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, session
 from psycopg.errors import UniqueViolation
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from .clearance_warnings import request_today_la
 from .db import PASSWORD_HASH_METHOD, query, transaction
 from .forms import LoginForm, LogoutForm, RegisterForm
 from .volunteer_status import volunteer_statuses
@@ -47,7 +48,10 @@ def load_current_user():
     elif g.user["role"] == "volunteer":
         # A volunteer's status is derived from unexpired clearances, never
         # read from the stored column (see volunteer_status.py).
-        g.user["status"] = volunteer_statuses([user_id])[user_id]
+        reference_date = request_today_la()
+        g.user["status"] = volunteer_statuses(
+            [user_id], reference_date=reference_date
+        )[user_id]
 
 
 @bp.route("/register", methods=["GET", "POST"])
@@ -77,12 +81,14 @@ def register():
         else:
             # Volunteers wait for the coordinator to record their clearances.
             school_id, status = None, "pending"
+        display_name = (form.display_name.data or "").strip() or None
 
         try:
             query(
-                "INSERT INTO users (email, password_hash, role, school_id, status) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (email, generate_password_hash(form.password.data, method=PASSWORD_HASH_METHOD),
+                "INSERT INTO users (email, display_name, password_hash, role, school_id, status) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (email, display_name,
+                 generate_password_hash(form.password.data, method=PASSWORD_HASH_METHOD),
                  role, school_id, status),
             )
         except UniqueViolation:

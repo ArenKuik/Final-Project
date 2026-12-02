@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS schools (
 CREATE TABLE IF NOT EXISTS users (
     id            BIGSERIAL PRIMARY KEY,
     email         TEXT NOT NULL UNIQUE,
+    display_name  TEXT,
     password_hash TEXT NOT NULL,
     role          TEXT NOT NULL CHECK (role IN ('coordinator', 'teacher', 'volunteer')),
     school_id     BIGINT REFERENCES schools(id),
@@ -92,6 +93,52 @@ CREATE TABLE IF NOT EXISTS swap_requests (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;
+
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS to_signup_id BIGINT REFERENCES signups(id);
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS from_shift_id BIGINT REFERENCES shifts(id);
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS recipient_responded_at TIMESTAMPTZ;
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS rejection_reason TEXT;
+
+-- Legacy pending rows have no recorded recipient consent, even if a target was
+-- partially populated. Preserve final historical decisions unchanged.
+ALTER TABLE swap_requests DROP CONSTRAINT IF EXISTS swap_requests_status_check;
+UPDATE swap_requests
+SET status = 'stale', closed_at = COALESCE(closed_at, now())
+WHERE status = 'pending';
+
+ALTER TABLE swap_requests ALTER COLUMN status SET DEFAULT 'pending_recipient';
+ALTER TABLE swap_requests ADD CONSTRAINT swap_requests_status_check
+    CHECK (status IN (
+        'pending_recipient', 'pending_coordinator', 'approved', 'rejected',
+        'declined', 'withdrawn', 'stale'
+    ));
+ALTER TABLE swap_requests DROP CONSTRAINT IF EXISTS swap_requests_distinct_signups_check;
+ALTER TABLE swap_requests ADD CONSTRAINT swap_requests_distinct_signups_check
+    CHECK (to_signup_id IS NULL OR from_signup_id <> to_signup_id);
+
+CREATE TABLE IF NOT EXISTS swap_request_assignments (
+    signup_id  BIGINT PRIMARY KEY REFERENCES signups(id),
+    request_id BIGINT NOT NULL REFERENCES swap_requests(id),
+    UNIQUE (request_id, signup_id)
+);
+
+DELETE FROM swap_request_assignments reservations
+USING swap_requests requests
+WHERE reservations.request_id = requests.id
+  AND requests.status NOT IN ('pending_recipient', 'pending_coordinator');
+
+CREATE INDEX IF NOT EXISTS swap_requests_status_created
+    ON swap_requests (status, created_at);
+CREATE INDEX IF NOT EXISTS swap_requests_target_status_created
+    ON swap_requests (to_signup_id, status, created_at);
+CREATE INDEX IF NOT EXISTS swap_requests_source_created
+    ON swap_requests (from_signup_id, created_at);
+CREATE INDEX IF NOT EXISTS swap_request_assignments_request
+    ON swap_request_assignments (request_id);
+
 -- Phase 2
 CREATE TABLE IF NOT EXISTS strikes (
     id           BIGSERIAL PRIMARY KEY,
@@ -113,3 +160,5 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 CREATE INDEX IF NOT EXISTS login_attempts_email_time ON login_attempts (email, attempted_at);
 
 -- Future schema changes go below, as ALTER TABLE ... IF NOT EXISTS.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ;
+ALTER TABLE strikes ALTER COLUMN created_at SET DEFAULT clock_timestamp();

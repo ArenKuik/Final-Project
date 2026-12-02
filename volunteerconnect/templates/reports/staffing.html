@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}Staffing report | VolunteerConnect{% endblock %}
+{% block content %}
+<section class="section-space">
+  <div class="page-width staffing-report">
+    <p class="form-switch-left"><a href="{{ url_for('reports.index') }}">← Hours reports</a></p>
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow"><span class="eyebrow-dot"></span> Staffing overview</p>
+        <h1>Fill rates by school</h1>
+      </div>
+    </div>
+
+    <form class="filter-bar staffing-filter" method="get" action="{{ url_for('reports.staffing') }}">
+      <label for="start-date">Start date
+        <input id="start-date" name="start_date" type="date" value="{{ start_value }}">
+      </label>
+      <label for="end-date">End date
+        <input id="end-date" name="end_date" type="date" value="{{ end_value }}">
+      </label>
+      <button class="button button-primary button-small" type="submit">Apply dates</button>
+      <a class="button button-outline button-small" href="{{ url_for('reports.staffing') }}">Reset to next 30 days</a>
+    </form>
+    <p class="staffing-period">Custom reporting ranges can cover up to 366 inclusive calendar days.</p>
+
+    {% if error %}
+      <p class="staffing-error" role="alert">{{ error }}</p>
+    {% endif %}
+
+    {% if valid_range %}
+      <p class="staffing-period">
+        Showing eligible shifts from {{ start_date.isoformat() }} through {{ end_date.isoformat() }}
+        (Los Angeles dates). Cancelled, completed, and already-started shifts are excluded.
+      </p>
+
+      <section aria-labelledby="staffing-summary-heading">
+        <h2 id="staffing-summary-heading">Staffing summary</h2>
+        <div class="staffing-summary">
+          <article class="staffing-stat">
+            <h3>Required positions</h3>
+            <p>{{ totals.required_positions }}</p>
+          </article>
+          <article class="staffing-stat">
+            <h3>Confirmed positions</h3>
+            <p>{{ totals.confirmed_positions }}</p>
+          </article>
+          <article class="staffing-stat staffing-stat-warning">
+            <h3>Unfilled positions</h3>
+            <p>{{ totals.unfilled_positions }}</p>
+          </article>
+          <article class="staffing-stat">
+            <h3>Overall fill rate</h3>
+            <p>{{ totals.fill_rate if totals.fill_rate is not none else "N/A" }}{% if totals.fill_rate is not none %}%{% endif %}</p>
+          </article>
+          <article class="staffing-stat">
+            <h3>Understaffed schools</h3>
+            <p>{{ totals.understaffed_schools }}</p>
+          </article>
+        </div>
+      </section>
+
+      <section aria-labelledby="school-fill-heading">
+        <h2 id="school-fill-heading">School staffing</h2>
+        {% if schools %}
+          <div class="table-wrap">
+            <table class="data-table staffing-table">
+              <thead>
+                <tr>
+                  <th scope="col">School</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" class="num">Required</th>
+                  <th scope="col" class="num">Confirmed</th>
+                  <th scope="col" class="num">Unfilled</th>
+                  <th scope="col">Fill rate</th>
+                  <th scope="col" class="num">Understaffed shifts</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for school in schools %}
+                  <tr>
+                    <th scope="row">{{ school.name }}</th>
+                    {% if not school.scheduled_shifts %}
+                      <td><span class="staffing-status staffing-status-empty">No scheduled shifts</span></td>
+                      <td class="num">0</td>
+                      <td class="num">0</td>
+                      <td class="num">0</td>
+                      <td>N/A</td>
+                      <td class="num">0</td>
+                    {% else %}
+                      <td>
+                        <span class="staffing-status {{ 'staffing-status-understaffed' if school.understaffed else 'staffing-status-filled' }}">
+                          {{ "Understaffed" if school.understaffed else "Fully staffed" }}
+                        </span>
+                      </td>
+                      <td class="num">{{ school.required_positions }}</td>
+                      <td class="num">{{ school.confirmed_positions }}</td>
+                      <td class="num">{{ school.unfilled_positions }}</td>
+                      <td>
+                        <div class="staffing-progress">
+                          <progress max="100" value="{{ school.fill_rate }}"
+                                    aria-label="{{ school.name }} fill rate: {{ school.fill_rate }} percent">
+                            {{ school.fill_rate }}%
+                          </progress>
+                          <span>{{ school.fill_rate }}%</span>
+                        </div>
+                      </td>
+                      <td class="num">{{ school.understaffed_shifts }}</td>
+                    {% endif %}
+                  </tr>
+                {% else %}
+                  <tr><td colspan="7">No schools are available for this report.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p class="staffing-empty">No schools are available for this report.</p>
+        {% endif %}
+      </section>
+
+      <section aria-labelledby="needs-volunteers-heading">
+        <h2 id="needs-volunteers-heading">Schools requiring additional volunteers</h2>
+        {% if understaffed_schools %}
+          <ul class="staffing-needs-list">
+            {% for school in understaffed_schools %}
+              <li>
+                <strong>{{ school.name }}</strong>
+                <span>{{ school.unfilled_positions }} unfilled position{{ "" if school.unfilled_positions == 1 else "s" }}</span>
+                <span>{{ school.understaffed_shifts }} understaffed shift{{ "" if school.understaffed_shifts == 1 else "s" }}</span>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="staffing-empty">No schools need additional volunteers in this date range.</p>
+        {% endif %}
+      </section>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

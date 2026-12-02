@@ -112,13 +112,13 @@ def make_signup(shift_id, volunteer_id, status="confirmed"):
     )
 
 
-def make_user(role, school_id=None, status=None):
+def make_user(role, school_id=None, status=None, display_name=None):
     """Insert a user directly (no web request); returns the row."""
     status = status or ("pending" if role == "volunteer" else "active")
     return one(
-        "INSERT INTO users (email, password_hash, role, school_id, status) "
-        "VALUES (%s, %s, %s, %s, %s) RETURNING *",
-        (new_email(), _HASH, role, school_id, status),
+        "INSERT INTO users (email, display_name, password_hash, role, school_id, status) "
+        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING *",
+        (new_email(), display_name, _HASH, role, school_id, status),
     )
 
 
@@ -135,6 +135,38 @@ def login_as(client, user_id):
 
 def delete_test_data():
     """Remove everything the tests created. Order matters because of foreign keys."""
+    run_sql(
+        """DELETE FROM swap_request_assignments
+           WHERE request_id IN (
+               SELECT sr.id FROM swap_requests sr
+               LEFT JOIN signups source ON source.id = sr.from_signup_id
+               LEFT JOIN signups target ON target.id = sr.to_signup_id
+               LEFT JOIN shifts source_shift ON source_shift.id = sr.from_shift_id
+               LEFT JOIN shifts target_shift ON target_shift.id = sr.to_shift_id
+               LEFT JOIN users source_user ON source_user.id = source.volunteer_id
+               LEFT JOIN users target_user ON target_user.id = target.volunteer_id
+               LEFT JOIN schools source_school ON source_school.id = source_shift.school_id
+               LEFT JOIN schools target_school ON target_school.id = target_shift.school_id
+               WHERE source_user.email LIKE 'test-%%@example.test'
+                  OR target_user.email LIKE 'test-%%@example.test'
+                  OR source_school.name LIKE 'TEST %%'
+                  OR target_school.name LIKE 'TEST %%'
+           )"""
+    )
+    run_sql(
+        """DELETE FROM swap_requests sr
+           USING signups source
+           JOIN users u ON u.id = source.volunteer_id
+           WHERE sr.from_signup_id = source.id
+             AND u.email LIKE 'test-%%@example.test'"""
+    )
+    run_sql(
+        """DELETE FROM swap_requests
+           WHERE to_signup_id IN (
+               SELECT su.id FROM signups su JOIN users u ON u.id = su.volunteer_id
+               WHERE u.email LIKE 'test-%%@example.test'
+           )"""
+    )
     run_sql("DELETE FROM strikes WHERE volunteer_id IN "
             "(SELECT id FROM users WHERE email LIKE 'test-%%@example.test')")
     run_sql("DELETE FROM signups WHERE volunteer_id IN "

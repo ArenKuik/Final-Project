@@ -11,9 +11,15 @@ sign-ups marked present, so they can never disagree with attendance:
 
 HOURS_BY_VOLUNTEER_SQL below is that calculation; the hours pages will use it.
 """
-from werkzeug.exceptions import NotFound
+from werkzeug.exceptions import Forbidden, NotFound
 
-from .signup_rules import lock_shift, sync_shift_status
+from .signup_rules import (
+    apply_strike_block,
+    lock_shift,
+    lock_volunteer,
+    reverse_block_if_below_threshold,
+    sync_shift_status,
+)
 
 OUTCOMES = ("present", "no_show")
 MARKABLE = ("confirmed", "present", "no_show")  # waitlisted/cancelled can't be marked
@@ -48,17 +54,22 @@ def check_can_mark(cur, shift):
     return None
 
 
-def mark(cur, signup_id, outcome):
+def mark(cur, signup_id, outcome, teacher_school_id=None):
     """Mark one confirmed volunteer present or no_show (can be changed later)."""
     if outcome not in OUTCOMES:
         raise ValueError(outcome)
-    cur.execute("SELECT shift_id FROM signups WHERE id = %s", (signup_id,))
+    cur.execute("SELECT shift_id, volunteer_id FROM signups WHERE id = %s", (signup_id,))
     row = cur.fetchone()
     if row is None:
         raise NotFound()
     shift = lock_shift(cur, row["shift_id"])
+    if teacher_school_id is not None and shift["school_id"] != teacher_school_id:
+        raise Forbidden()
+    lock_volunteer(cur, row["volunteer_id"])
     cur.execute("SELECT * FROM signups WHERE id = %s FOR UPDATE", (signup_id,))
     signup = cur.fetchone()
+    if signup["shift_id"] != shift["id"]:
+        raise AttendanceRefused("This assignment changed while the request was processing. Please reload.")
 
     problem = check_can_mark(cur, shift)
     if problem:
@@ -75,11 +86,19 @@ def mark(cur, signup_id, outcome):
         cur.execute(
             """INSERT INTO strikes (volunteer_id, signup_id, reason)
                SELECT %s, %s, 'no_show'
-               WHERE NOT EXISTS (SELECT 1 FROM strikes WHERE signup_id = %s AND reason = 'no_show')""",
+               WHERE NOT EXISTS (SELECT 1 FROM strikes WHERE signup_id = %s AND reason = 'no_show')
+               RETURNING id""",
             (signup["volunteer_id"], signup_id, signup_id),
         )
+        if cur.fetchone():
+            apply_strike_block(cur, signup["volunteer_id"])
     else:
-        cur.execute("DELETE FROM strikes WHERE signup_id = %s AND reason = 'no_show'", (signup_id,))
+        cur.execute(
+            "DELETE FROM strikes WHERE signup_id = %s AND reason = 'no_show' RETURNING id",
+            (signup_id,),
+        )
+        if cur.fetchone():
+            reverse_block_if_below_threshold(cur, signup["volunteer_id"])
     return shift["id"]
 
 

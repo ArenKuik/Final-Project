@@ -71,12 +71,14 @@ def create_app(test_config=None):
     from .reports import bp as reports_bp
     from .schools import bp as schools_bp
     from .signups import bp as signups_bp
+    from .swaps import bp as swaps_bp
     app.register_blueprint(main_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(schools_bp)
     app.register_blueprint(volunteers_bp)
     app.register_blueprint(help_requests_bp)
     app.register_blueprint(signups_bp)
+    app.register_blueprint(swaps_bp)
     app.register_blueprint(reports_bp)
 
     # Load the logged-in user (or None) into g.user before every request.

@@ -17,6 +17,7 @@ from .decorators import role_required
 from .forms import (ActionForm, ApproveForm, CoordinatorHelpRequestForm, HelpRequestForm,
                     RejectForm, SendBackForm)
 from .signup_rules import cancel_shift_signups
+from .swaps import mark_stale_for_shift
 
 bp = Blueprint("help_requests", __name__)
 
@@ -299,6 +300,7 @@ def cancel_shift(shift_id):
             abort(409, description=f"This shift is already {shift['status']}.")
         cur.execute("UPDATE shifts SET status = 'cancelled' WHERE id = %s", (shift_id,))
         cancel_shift_signups(cur, shift_id)
+        mark_stale_for_shift(cur, shift_id)
 
     flash("Shift cancelled.", "success")
     if shift["request_id"]:
