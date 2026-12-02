@@ -131,3 +131,13 @@ def test_teacher_pages_never_show_volunteer_emails(client, cleanup_test_data):
     login_as(client, coordinator_id())
     for url in [f"/shifts/{future['id']}", "/reports", f"/hours/{named['id']}"]:
         assert named["email"].encode() in client.get(url).data, url
+
+
+# ---------- 403 page heading ----------
+
+def test_card_headings_use_normal_letter_spacing(client):
+    """The 403 page heading is a .form-card h1; it must not inherit the
+    homepage's tight letter spacing, which squeezed its words together."""
+    css = client.get("/static/styles.css").get_data(as_text=True)
+    rule = css.split(".form-card h1 {", 1)[1].split("}", 1)[0]
+    assert "letter-spacing: normal;" in rule
